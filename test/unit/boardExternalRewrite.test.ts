@@ -9,6 +9,7 @@ import {
 } from '../../src/serialization';
 import {
   createBoardStore,
+  UnreadableCardsError,
   type BoardStoreChange,
   type FileSystemLike,
   type UnreadableCardFile,
@@ -160,6 +161,79 @@ suite('board reload after an external whole-file rewrite', () => {
 
     assert.equal(fileSystem.files.get('.mwnn/cards/card-sibling.md'), fragment);
     assert.equal(fileSystem.files.get('.mwnn/cards/card-run.md'), cardFile(runningCard, 1000));
+  });
+
+  // card-mx24yvct-1: a card added to Ready while another card file held git
+  // merge-conflict markers vanished without any feedback.
+  test('an add into Ready beside a conflicted card file names the file, changes nothing, and works once fixed', async () => {
+    const readyColumns = serializeColumns({
+      version: BOARD_FILE_VERSION,
+      columns: [
+        { id: 'col-ready', title: 'Ready', role: 'ready', wipLimit: null, reverseWip: 3 },
+        { id: 'col-done', title: 'Done', role: 'done', wipLimit: null, reverseWip: null },
+      ],
+    });
+    const conflicted =
+      '---\n<<<<<<< HEAD\nid: card-conflict\ntitle: Ours\n=======\nid: card-conflict\ntitle: Theirs\n>>>>>>> branch\n---\n\n## Description\nx\n';
+    const fileSystem = memoryFileSystem({
+      '.mwnn/columns.json': readyColumns,
+      '.mwnn/README.md': 'board',
+      '.mwnn/cards/card-run.md': cardFile(runningCard, 1000, 'col-ready'),
+      '.mwnn/cards/card-conflict.md': conflicted,
+    });
+    const store = await createBoardStore({
+      fileSystem,
+      boardFolder: '.mwnn',
+      defaultColumns: ['Backlog', 'Ready', 'Done'],
+      defaultReadyReverseWip: 3,
+    });
+    const filesBefore = new Map(fileSystem.files);
+    const stateBefore = store.getState();
+
+    await assert.rejects(
+      () => store.addCard('col-ready', 'Brand new card'),
+      (error: unknown) => {
+        assert.ok(error instanceof UnreadableCardsError);
+        assert.deepEqual(error.files.map((file) => file.fileName), ['.mwnn/cards/card-conflict.md']);
+        assert.match(error.message, /\.mwnn\/cards\/card-conflict\.md/);
+        assert.match(error.message, /Invalid frontmatter line: <<<<<<< HEAD/);
+        assert.match(error.message, /fixed or restored/);
+        return true;
+      },
+    );
+
+    assert.deepEqual(fileSystem.files, filesBefore);
+    assert.deepEqual(store.getState(), stateBefore);
+    assert.equal(findCard(store.getState(), 'card-run')?.title, 'Run the slice');
+    assert.equal(
+      store.getState().columns.flatMap((column) => column.cards).some((card) => card.title === 'Brand new card'),
+      false,
+    );
+
+    fileSystem.files.set(
+      '.mwnn/cards/card-conflict.md',
+      cardFile({ id: 'card-conflict', title: 'Resolved', createdAt: 5, description: 'Merged.' }, 2000, 'col-ready'),
+    );
+    const added = await store.addCard('col-ready', 'Brand new card');
+
+    const created = added.columns[0]!.cards.find((card) => card.title === 'Brand new card');
+    assert.ok(created);
+    assert.ok(fileSystem.files.has(`.mwnn/cards/${created.id}.md`));
+    assert.equal(findCard(store.getState(), created.id)?.title, 'Brand new card');
+  });
+
+  test('a mutation whose write fails leaves the in-memory board untouched', async () => {
+    const { fileSystem, store } = await setUp();
+    const before = store.getState();
+    const originalWrite = fileSystem.writeFile;
+    fileSystem.writeFile = async () => {
+      throw new Error('disk full');
+    };
+
+    await assert.rejects(() => store.editCard('card-run', 'Renamed'), /disk full/);
+
+    fileSystem.writeFile = originalWrite;
+    assert.deepEqual(store.getState(), before);
   });
 
   test('a card file that never parsed is left out, and fixing it clears the warning', async () => {

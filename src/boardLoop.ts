@@ -23,6 +23,7 @@
 
 import { cardNeedsDefinition } from './cardDefinition';
 import { parseVerificationVerdict } from './cardVerification';
+import { implementationWipLimit, readAiLoopConcurrency } from './aiLoopConcurrency';
 import { insertIndexForColumnPlacement, isCardBlocked, readyState } from './utils';
 import type { Assignee, BoardState, Card, Column } from './types';
 
@@ -120,6 +121,15 @@ export interface LoopOptions {
    * reassigned to Human exactly as before.
    */
   readonly verifyWithAi?: boolean;
+  /**
+   * Most hand-offs (implementation, definition, triage, verification) the run
+   * keeps in flight at once, already capped by the licence. The loop lowers it
+   * further to the implementation column's WIP limit when one is set. Omitted
+   * or 1 keeps the original strictly serial loop.
+   */
+  readonly concurrency?: number;
+  /** Appended to wait progress lines, e.g. the licence-cap upgrade nudge. */
+  readonly concurrencyNote?: string;
 }
 
 export interface LoopSummary {
@@ -453,13 +463,21 @@ export interface PlanLoopOptions {
   readonly reviewFreshDefinitions?: boolean;
   /** See LoopOptions.verifyWithAi. */
   readonly verifyWithAi?: boolean;
+  /** Hand-offs that may be open at once; default 1. */
+  readonly slots?: number;
+  /**
+   * Cards whose hand-off is still being launched in another slot. They are
+   * withheld from planning and occupy a slot, so no card is claimed twice.
+   */
+  readonly busyCardIds?: ReadonlySet<string>;
 }
 
 /**
  * Pick the next thing the loop should do, or undefined when nothing is
- * actionable right now. Actions that would open another chat hand-off
- * (verify, triage, request-definition, dispatch) are withheld while one is
- * already pending, so the loop drives at most one agent conversation at a time.
+ * actionable right now. Actions that would open another hand-off (verify,
+ * triage, request-definition, dispatch) are withheld while every slot is
+ * occupied by a pending hand-off; with the default single slot the loop drives
+ * at most one agent conversation at a time.
  */
 export function planLoopAction(
   state: BoardState,
@@ -468,7 +486,9 @@ export function planLoopAction(
 ): LoopAction | undefined {
   const reviewFreshDefinitions = options.reviewFreshDefinitions === true;
   const verifyWithAi = options.verifyWithAi === true;
-  const handoffPending = hasPendingHandoff(state, session);
+  const busy = options.busyCardIds ?? new Set<string>();
+  const slots = Math.max(1, options.slots ?? 1);
+  const handoffPending = countOpenHandoffs(state, session, busy) >= slots;
   let firstVerification: LoopAction | undefined;
   let firstTriage: LoopAction | undefined;
   let firstDefinition: LoopAction | undefined;
@@ -482,7 +502,11 @@ export function planLoopAction(
     const nextColumn = state.columns[columnIndex + 1];
 
     for (const card of column.cards) {
-      if (session.skipped.has(card.id) || (options.cardId !== undefined && card.id !== options.cardId)) {
+      if (
+        session.skipped.has(card.id)
+        || busy.has(card.id)
+        || (options.cardId !== undefined && card.id !== options.cardId)
+      ) {
         continue;
       }
       if (isCardBlocked(state, card.id)) {
@@ -682,9 +706,13 @@ function listPendingWaits(state: BoardState, session: LoopSession): PendingWait[
   return waits;
 }
 
-function hasPendingHandoff(state: BoardState, session: LoopSession): boolean {
-  return listPendingWaits(state, session).length > 0;
+/** Pending hand-offs plus hand-offs still launching, each card counted once. */
+function countOpenHandoffs(state: BoardState, session: LoopSession, busy: ReadonlySet<string>): number {
+  const pending = listPendingWaits(state, session).filter((wait) => !busy.has(wait.cardId));
+  return new Set(pending.map((wait) => wait.cardId)).size + busy.size;
 }
+
+const HANDOFF_ACTIONS: ReadonlySet<LoopAction['kind']> = new Set(['verify', 'triage', 'request-definition', 'dispatch']);
 
 /**
  * Run the AI loop until there is nothing left it can do or the user cancels.
@@ -734,7 +762,13 @@ export async function runBoardLoop(
     summary.skipped.push(card.title);
   };
 
-  while (!control.isCancelled()) {
+  const configuredConcurrency = readAiLoopConcurrency(options.concurrency ?? 1);
+  // Hand-offs launched in their own slot, keyed by card id. Always empty in a
+  // serial run, where every hand-off is awaited inline exactly as before.
+  const inFlight = new Map<string, Promise<void>>();
+  let backgroundFailure: { readonly error: unknown } | undefined;
+
+  while (!control.isCancelled() && !backgroundFailure) {
     if (control.waitWhilePaused) {
       await control.waitWhilePaused();
       if (control.isCancelled()) {
@@ -749,15 +783,31 @@ export async function runBoardLoop(
       }
     }
 
-    const action = planLoopAction(state, session, planOptions);
+    const wipLimit = implementationWipLimit(state);
+    const slots = wipLimit === undefined ? configuredConcurrency : Math.max(1, Math.min(configuredConcurrency, wipLimit));
+    const action = planLoopAction(state, session, {
+      ...planOptions,
+      slots,
+      busyCardIds: new Set(inFlight.keys()),
+    });
     if (action) {
-      await executeAction(action);
+      if (slots > 1 && HANDOFF_ACTIONS.has(action.kind)) {
+        launchInSlot(action);
+      } else {
+        await executeAction(action);
+      }
       continue;
     }
 
-    const waits = listPendingWaits(state, session);
-    if (waits.length === 0) {
+    const waits = listPendingWaits(state, session).filter((wait) => !inFlight.has(wait.cardId));
+    if (waits.length === 0 && inFlight.size === 0) {
       break; // nothing actionable and nothing in flight — the loop is done
+    }
+    if (waits.length === 0) {
+      const titles = [...inFlight.keys()].map((cardId) => `"${findCard(state, cardId)?.title ?? cardId}"`);
+      report(appendNote(`Running ${inFlight.size} of ${slots} parallel slots: ${titles.join(', ')}`));
+      await Promise.race([control.delay(pollIntervalMs), ...inFlight.values()]);
+      continue;
     }
 
     // Waits have no deadline: real agent work routinely runs long, so elapsed
@@ -769,12 +819,36 @@ export async function runBoardLoop(
     const longest = waits.reduce((a, b) => (b.startedAt < a.startedAt ? b : a));
     const title = findCard(state, longest.cardId)?.title ?? longest.cardId;
     const detail = `${WAIT_DESCRIPTIONS[longest.kind]} "${title}" (waiting ${formatWaitDuration(now() - longest.startedAt)})`;
-    report(waits.length === 1 ? `Waiting for ${detail}` : `Waiting on ${waits.length} hand-offs — longest: ${detail}`);
-    await control.delay(pollIntervalMs);
+    const total = waits.length + inFlight.size;
+    report(appendNote(total === 1 ? `Waiting for ${detail}` : `Waiting on ${total} hand-offs — longest: ${detail}`));
+    await Promise.race([control.delay(pollIntervalMs), ...inFlight.values()]);
   }
 
+  // A cancelled run still waits for every slot: the abort reaches each CLI
+  // process, and each run settles its own card before the summary is final.
+  await Promise.allSettled([...inFlight.values()]);
+  if (backgroundFailure) {
+    throw backgroundFailure.error;
+  }
   summary.cancelled = control.isCancelled();
   return summary;
+
+  function appendNote(message: string): string {
+    return options.concurrencyNote ? `${message}. ${options.concurrencyNote}` : message;
+  }
+
+  /** Run one hand-off action in its own slot; the loop keeps planning meanwhile. */
+  function launchInSlot(action: LoopAction): void {
+    const cardId = action.card.id;
+    const running = executeAction(action)
+      .catch((error: unknown) => {
+        backgroundFailure ??= { error };
+      })
+      .finally(() => {
+        inFlight.delete(cardId);
+      });
+    inFlight.set(cardId, running);
+  }
 
   async function executeAction(action: LoopAction): Promise<void> {
     const { card } = action;

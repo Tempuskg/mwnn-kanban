@@ -16,6 +16,7 @@ import {
   readAgentCliModelCatalog,
   readAgentCliThinkingLevelSuggestions,
 } from './agentCliModels';
+import { runBoardAction } from './boardActionFailure';
 import { canMoveCardToColumn, describeBlockedMove } from './utils';
 import { autoStartAiCardFromReady } from './boardLoop';
 import {
@@ -279,7 +280,23 @@ export class BoardPanel {
     void this.panel.webview.postMessage({ type: 'openCard', cardId } satisfies HostToWebviewMessage);
   }
 
-  private async handleMessage(message: WebviewToHostMessage): Promise<void> {
+  /**
+   * Dispatch entry point. Panel actions are fire-and-forget, so a rejected
+   * store mutation (e.g. the strict write refusing an unreadable card file)
+   * is reported here instead of escaping as an unhandled rejection.
+   */
+  private handleMessage(message: WebviewToHostMessage): Promise<void> {
+    return runBoardAction(
+      message.type,
+      () => this.dispatchMessage(message),
+      (text) => {
+        void vscode.window.showErrorMessage(text);
+      },
+      () => this.postState(),
+    );
+  }
+
+  private async dispatchMessage(message: WebviewToHostMessage): Promise<void> {
     switch (message.type) {
       case 'ready':
         this.webviewReady = true;

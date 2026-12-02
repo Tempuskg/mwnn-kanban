@@ -241,4 +241,16 @@ dispatch runs toward an outcome that was known before it started.
 - When moving a card into a `done` column, put it at the top (position strictly
   below the current minimum). Do not append after the maximum for Done moves.
 - Do not renumber or rewrite existing cards when adding new ones.
+- Change an existing card without emptying it. To add an entry, use append
+  mode (`>>`, `open(path, 'a')`, `fs.appendFileSync`). To edit in place, read
+  the whole file into a variable first, then write the changed text back.
+  Never combine both in one expression such as
+  `open(path, 'w').write(open(path).read() + entry)`: opening for write
+  empties the file before the read runs, so only the new entry survives. A
+  card left without frontmatter cannot be read, and every board edit is
+  refused until it is repaired.
+- After writing, re-read every card you touched and confirm it still opens
+  with its `---` frontmatter and `id`, and still has `## Description`,
+  `## Acceptance criteria` and `## Activity`. Repair it before reporting
+  done.
 - After writing files, the extension reloads automatically — no command needed.

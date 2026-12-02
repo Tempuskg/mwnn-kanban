@@ -143,12 +143,13 @@ export interface AiLoopBudget {
    */
   reserve(intent: AiLoopDispatchIntent): AiLoopBudgetReservation;
   /**
-   * Attach the model a just-finished dispatch actually ran on. Handoffs are
-   * strictly serial (the fallback runner's own busy guard awaits each process),
-   * so this settles the most recent unsettled reservation. A stray call with
-   * nothing outstanding is ignored rather than counted.
+   * Attach the model a just-finished dispatch actually ran on. With a card id
+   * it settles that card's most recent unsettled reservation, which keeps
+   * concurrent loop slots apart; without one it settles the most recent
+   * unsettled reservation (serial handoffs). A stray call with nothing
+   * outstanding is ignored rather than counted.
    */
-  settle(model?: string): void;
+  settle(model?: string, cardId?: string): void;
   /** Feed raw CLI output through the usage scanner. Never throws. */
   recordUsage(providerLabel: string, output: unknown): void;
   /** The latched budget stop, once the cap has refused a dispatch. */
@@ -196,8 +197,10 @@ export function createAiLoopBudget(options: AiLoopBudgetOptions = {}): AiLoopBud
         remaining: limit === undefined ? undefined : limit - dispatches.length,
       };
     },
-    settle(model) {
-      const record = dispatches[dispatches.length - 1];
+    settle(model, cardId) {
+      const record = cardId === undefined
+        ? dispatches[dispatches.length - 1]
+        : [...dispatches].reverse().find((candidate) => candidate.intent.cardId === cardId && !candidate.settled);
       if (!record || record.settled) {
         return;
       }

@@ -429,6 +429,13 @@
           "markdownDescription": "Let model escalation replace a model a card names for the active CLI in its own `preferredModel.<provider>`. Off by default: a card-level model is an explicit choice for that card's work, so the loop leaves it alone and reports the failure instead of escalating. Turn this on to let `#mwnn-kanban.aiLoopModelEscalationLadder#` override a card's own model after an inconclusive attempt; cards that name no model are escalated either way.",
           "scope": "resource"
         },
+        "mwnn-kanban.aiLoopConcurrency": {
+          "type": "number",
+          "default": 1,
+          "minimum": 1,
+          "markdownDescription": "How many cards one AI board loop run (with an agent CLI) may work on at the same time. `1` (the default) runs one card at a time, exactly as before. Without a Pro licence or live trial the loop runs at most **2** cards in parallel whatever this says; Pro can raise the cap up to the implementation column's WIP limit. The implementation column's WIP limit, when set, also bounds it. **Warning:** concurrent runs share this workspace's working tree, so two agents can edit the same files, run builds over each other, or commit each other's changes. Prefer cards that touch separate files. Editor chat hand-offs always run one at a time. Manually starting Run Card with AI on several cards is unaffected.",
+          "scope": "resource"
+        },
         "mwnn-kanban.aiLoopMaxDispatches": {
           "type": "number",
           "default": 0,

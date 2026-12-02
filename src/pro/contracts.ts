@@ -135,12 +135,32 @@ export interface WorkflowLaunchGateCapabilityV1 {
   register(gate: WorkflowLaunchGateV1): vscode.Disposable;
 }
 
+/**
+ * Pro-supplied AI loop concurrency cap. The host consults the registered
+ * provider only while Pro is licensed or trialling; an answer at or below
+ * `freeCap` (or a throw) keeps the Free cap. The host still bounds the result
+ * by the user's `aiLoopConcurrency` setting and the implementation column's
+ * WIP limit, so a provider may simply return the WIP limit it is given.
+ */
+export interface AiLoopConcurrencyProviderV1 {
+  maxConcurrency(request: { readonly wipLimit?: number }): number;
+}
+export interface AiLoopConcurrencyCapabilityV1 {
+  readonly version: 1;
+  /** Cap applied without a Pro licence or live trial. */
+  readonly freeCap: number;
+  /** Replaces any earlier provider; disposing unregisters it. */
+  register(provider: AiLoopConcurrencyProviderV1): vscode.Disposable;
+}
+
 export interface ProFeatureCapabilities {
   readonly board?: BoardCapabilityV1;
   readonly portfolioAiLoop?: PortfolioAiLoopCapabilityV1;
   readonly copilotUsage?: CopilotUsageCapabilityV1;
   /** Additive; Pro feature-detects it. */
   readonly workflowLaunchGate?: WorkflowLaunchGateCapabilityV1;
+  /** Additive; Pro feature-detects it. Older Pro packages leave the Free cap. */
+  readonly aiLoopConcurrency?: AiLoopConcurrencyCapabilityV1;
 }
 
 export interface ProFeatureRegistrationContext {

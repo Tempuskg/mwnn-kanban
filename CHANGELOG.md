@@ -5,6 +5,12 @@ All notable changes to MWNN Kanban are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- The AI loop can work on more than one card at a time with an agent CLI. Set `mwnn-kanban.aiLoopConcurrency` (default `1`). Without Pro the loop runs at most 2 cards in parallel, and the implementation column's WIP limit also bounds it. When the licence cap is what limits the run, the loop says so ("Running 2 of 3 in parallel — more parallel runs need Pro") and offers the upgrade prompt. Parallel runs share the working tree, so prefer cards that touch separate files. Editor chat hand-offs still run one at a time.
+
+### Changed
+- The bundled MWNN Card Authoring skill now tells agents to change existing cards without emptying them. They should add entries in append mode, or read the file in full before writing it back. A one-line read-and-write such as `open(path, 'w').write(open(path).read() + entry)` empties the card before reading it, and one card left without frontmatter makes the board refuse every edit. Agents are also asked to re-read each card they touched and confirm it still parses before reporting done.
+
 ## [1.0.22] - 2026-11-19
 
 ### Fixed

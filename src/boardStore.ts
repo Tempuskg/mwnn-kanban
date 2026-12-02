@@ -57,6 +57,7 @@ const STORAGE_KEY = 'mwnn-kanban.board';
 const COLUMNS_FILE = 'columns.json';
 const CARDS_DIR = 'cards';
 const BOARD_README_FILE = 'README.md';
+const CARD_READ_BATCH_SIZE = 32;
 
 /** Minimal subset of vscode.Memento needed for legacy migration. */
 export interface MementoLike {
@@ -113,6 +114,26 @@ export interface BoardStoreDeps extends BoardReaderDeps {
 export interface UnreadableCardFile {
   readonly fileName: string;
   readonly reason: string;
+}
+
+/**
+ * Thrown when a board write is refused because card files under `cards/` do
+ * not parse. Writes stay strict so an unreadable card is never rewritten or
+ * deleted; the error names each file so the user knows what to fix.
+ */
+export class UnreadableCardsError extends Error {
+  constructor(readonly files: readonly UnreadableCardFile[]) {
+    super(describeUnreadableCards(files));
+    this.name = 'UnreadableCardsError';
+  }
+}
+
+function describeUnreadableCards(files: readonly UnreadableCardFile[]): string {
+  const details = files.map((file) => `${file.fileName} (${file.reason})`).join('; ');
+  return (
+    `${files.length === 1 ? 'a card file is' : `${files.length} card files are`} unreadable: ${details}. ` +
+    'Board edits stay disabled until the file is fixed or restored; nothing was changed.'
+  );
 }
 
 export interface BoardStore {
@@ -279,8 +300,15 @@ export async function createBoardStore(deps: BoardStoreDeps): Promise<BoardStore
         // A mutation may block a card already in a work column, so pull it back
         // to Ready before the updated board is written.
         const enforced = relocateBlockedCards(apply(state));
+        const previous = state;
         state = cloneBoard(enforced.state);
-        await writeBoardState(deps, state);
+        try {
+          await writeBoardState(deps, state);
+        } catch (error) {
+          // Nothing was persisted, so memory must not keep the refused change.
+          state = previous;
+          throw error;
+        }
         reportRelocations(enforced.relocations, 'mutation');
       }
 
@@ -457,20 +485,37 @@ async function readBoardSnapshot(deps: BoardReaderDeps, lenient?: LenientCardRea
   };
 }
 
+async function readCardFiles(
+  fileSystem: BoardReaderDeps['fileSystem'],
+  cardsDirectory: string,
+): Promise<Map<string, string>> {
+  const files = new Map<string, string>();
+  const names = (await fileSystem.readDirectory(cardsDirectory)).filter((name) => name.endsWith('.md'));
+  // Keep provider requests bounded while avoiding one round trip per file in
+  // series. Preserve directory order for deterministic parsing and recovery.
+  for (let start = 0; start < names.length; start += CARD_READ_BATCH_SIZE) {
+    const batch = names.slice(start, start + CARD_READ_BATCH_SIZE);
+    const contents = await Promise.all(
+      batch.map(async (name) => [name, await fileSystem.readFile(boardPath(cardsDirectory, name))] as const),
+    );
+    for (const [name, content] of contents) {
+      files.set(name, content);
+    }
+  }
+  return files;
+}
+
 async function readCardDocuments(deps: BoardReaderDeps, lenient?: LenientCardRead): Promise<CardDocument[]> {
   const cardsDirectory = boardPath(deps.boardFolder, CARDS_DIR);
   if (!(await deps.fileSystem.exists(cardsDirectory))) {
     return [];
   }
+  return parseCardFiles(await readCardFiles(deps.fileSystem, cardsDirectory), lenient);
+}
 
-  const names = await deps.fileSystem.readDirectory(cardsDirectory);
+function parseCardFiles(files: ReadonlyMap<string, string>, lenient?: LenientCardRead): CardDocument[] {
   const documents: CardDocument[] = [];
-  for (const name of names) {
-    if (!name.endsWith('.md')) {
-      continue;
-    }
-
-    const content = await deps.fileSystem.readFile(boardPath(deps.boardFolder, CARDS_DIR, name));
+  for (const [name, content] of files) {
     if (lenient === undefined) {
       documents.push(parseCard(content));
       continue;
@@ -490,8 +535,9 @@ async function readCardDocuments(deps: BoardReaderDeps, lenient?: LenientCardRea
 }
 
 async function writeBoardState(deps: BoardStoreDeps, state: BoardState): Promise<void> {
+  const cardsDirectory = boardPath(deps.boardFolder, CARDS_DIR);
   await deps.fileSystem.createDirectory(boardPath(deps.boardFolder));
-  await deps.fileSystem.createDirectory(boardPath(deps.boardFolder, CARDS_DIR));
+  await deps.fileSystem.createDirectory(cardsDirectory);
   await ensureBoardReadme(deps);
 
   const columnsDocument: ColumnsDocument = {
@@ -502,12 +548,18 @@ async function writeBoardState(deps: BoardStoreDeps, state: BoardState): Promise
   // Read the existing cards before replacing columns.json. If a hand-edited
   // card is malformed, fail without leaving a partially migrated board whose
   // columns no longer match the card files.
-  const existingCardNames = await deps.fileSystem.readDirectory(boardPath(deps.boardFolder, CARDS_DIR));
-  const existingCardFiles = new Set(existingCardNames.filter((name) => name.endsWith('.md')));
-  const existingDocuments = reconcileGeneratedColumnIds(
-    columnsDocument,
-    await readCardDocuments(deps),
-  ).documents;
+  const existingCardFiles = await readCardFiles(deps.fileSystem, cardsDirectory);
+  const unreadable: UnreadableCardFile[] = [];
+  const readDocuments = parseCardFiles(existingCardFiles, { fallback: new Map(), unreadable });
+  if (unreadable.length > 0) {
+    throw new UnreadableCardsError(
+      unreadable.map((file) => ({
+        fileName: boardPath(deps.boardFolder, CARDS_DIR, file.fileName).replace(/\\/g, '/'),
+        reason: file.reason,
+      })),
+    );
+  }
+  const existingDocuments = reconcileGeneratedColumnIds(columnsDocument, readDocuments).documents;
   await deps.fileSystem.writeFile(
     boardPath(deps.boardFolder, COLUMNS_FILE),
     serializeColumns(columnsDocument),
@@ -517,26 +569,23 @@ async function writeBoardState(deps: BoardStoreDeps, state: BoardState): Promise
   for (const document of buildCardDocuments(state, existingDocuments)) {
     nextCardIds.add(document.card.id);
     const fileName = `${document.card.id}.md`;
-    const cardPath = boardPath(deps.boardFolder, CARDS_DIR, fileName);
+    const cardPath = boardPath(cardsDirectory, fileName);
     const serialized = serializeCard(document);
 
     // Skip files whose content is identical so we don't rewrite (and trip the
     // file watcher on) cards an external editor or agent just touched.
-    if (existingCardFiles.has(fileName) && (await deps.fileSystem.readFile(cardPath)) === serialized) {
+    if (existingCardFiles.get(fileName) === serialized) {
       continue;
     }
 
     await deps.fileSystem.writeFile(cardPath, serialized);
   }
 
-  for (const name of existingCardNames) {
-    if (!name.endsWith('.md')) {
-      continue;
-    }
+  for (const name of existingCardFiles.keys()) {
 
     const cardId = name.slice(0, -3);
     if (!nextCardIds.has(cardId)) {
-      await deps.fileSystem.deleteFile(boardPath(deps.boardFolder, CARDS_DIR, name));
+      await deps.fileSystem.deleteFile(boardPath(cardsDirectory, name));
     }
   }
 }

@@ -375,6 +375,7 @@
   let hideBlockedInitialized = false;
 
   const root = /** @type {HTMLElement} */ (document.getElementById('board'));
+  let renderedState;
 
   window.addEventListener('message', (event) => {
     // VS Code forwards extension-host messages from the parent webview frame.
@@ -384,6 +385,16 @@
     }
     const message = event.data;
     if (message && message.type === 'state') {
+      // The watcher can echo the state already posted after a write. Rebuilding
+      // on that echo interrupts scrolling and replaces the active card draft.
+      const nextState = JSON.stringify([
+        message.board, message.enableRunWithAI, message.modelSuggestions, message.thinkingLevelSuggestions,
+      ]);
+      if (nextState === renderedState) {
+        refreshSchedules();
+        return;
+      }
+      renderedState = nextState;
       board = message.board;
       enableRunWithAI = message.enableRunWithAI !== false;
       // Re-read on every push, so editing the configured model list in settings

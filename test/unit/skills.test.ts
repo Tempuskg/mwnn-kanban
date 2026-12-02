@@ -347,6 +347,15 @@ suite('bundled skill scheduling guidance', () => {
     assert.match(body, /do not write date-only headings/);
   });
 
+  test('card authoring forbids self-truncating rewrites and asks for a reparse', () => {
+    const body = authoring.body;
+    assert.match(body, /Change an existing card without emptying it/);
+    assert.match(body, /`open\(path, 'a'\)`, `fs\.appendFileSync`/);
+    assert.match(body, /`open\(path, 'w'\)\.write\(open\(path\)\.read\(\) \+ entry\)`/);
+    assert.match(body, /empties the file before the read runs/);
+    assert.match(body, /re-read every card you touched/);
+  });
+
   test('plan import schedule rules stay consistent with card authoring', () => {
     const body = planImport.body;
     assert.match(body, /only explicit start\/not-before schedules/);

@@ -140,6 +140,60 @@ function cardDocuments(snapshot: Map<string, string>): CardDocument[] {
 }
 
 suite('board store', () => {
+  test('batches card reads and reuses the write preflight contents', async () => {
+    const columnsDocument: ColumnsDocument = {
+      version: BOARD_FILE_VERSION,
+      columns: [{ id: 'backlog', title: 'Backlog', role: 'backlog', wipLimit: null, reverseWip: null }],
+    };
+    const cardCount = 70;
+    const files: Record<string, string> = { '.mwnn/columns.json': serializeColumns(columnsDocument) };
+    for (let index = 0; index < cardCount; index += 1) {
+      files[`.mwnn/cards/card-${index}.md`] = serializeCard({
+        columnId: 'backlog',
+        position: 1000 * (index + 1),
+        card: { id: `card-${index}`, title: `Task ${index}`, createdAt: 1 },
+      });
+    }
+    const fileSystem = createFakeFileSystem(files);
+    let reads = 0;
+    let active = 0;
+    let peak = 0;
+    const cardWrites: string[] = [];
+    const store = await createBoardStore(createDeps({
+      fileSystem: {
+        ...fileSystem,
+        async readFile(filePath) {
+          if (!filePath.startsWith('.mwnn/cards/')) {
+            return fileSystem.readFile(filePath);
+          }
+          reads += 1;
+          active += 1;
+          peak = Math.max(peak, active);
+          try {
+            return await fileSystem.readFile(filePath);
+          } finally {
+            active -= 1;
+          }
+        },
+        async writeFile(filePath, contents) {
+          if (filePath.startsWith('.mwnn/cards/')) {
+            cardWrites.push(filePath);
+          }
+          await fileSystem.writeFile(filePath, contents);
+        },
+      },
+    }));
+
+    assert.equal(reads, cardCount);
+    assert.ok(peak > 1 && peak < cardCount, `Expected bounded concurrent reads, got ${peak}`);
+
+    reads = 0;
+    const edited = await store.editCard('card-0', 'Edited task');
+    assert.equal(edited.columns[0]?.cards[0]?.title, 'Edited task');
+    assert.equal(reads, 2 * cardCount, 'Read each card for the refresh and the write preflight');
+    assert.deepEqual(cardWrites, ['.mwnn/cards/card-0.md']);
+  });
+
   test('reads an existing board through read-only dependencies', async () => {
     const columnsDocument: ColumnsDocument = {
       version: BOARD_FILE_VERSION,

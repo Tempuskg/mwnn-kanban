@@ -173,6 +173,16 @@ import {
   type LoopSummary,
 } from './boardLoop';
 import { BoardPanel } from './boardPanel';
+import {
+  createAiLoopConcurrencyRegistry,
+  createSlotPool,
+  formatAiLoopConcurrencyNote,
+  FREE_AI_LOOP_CONCURRENCY_CAP,
+  implementationWipLimit,
+  readAiLoopConcurrency,
+  resolveAiLoopConcurrency,
+  resolveAiLoopLicenceCap,
+} from './aiLoopConcurrency';
 import { CardCliRunRegistry } from './cardCliRuns';
 import {
   describeAgentCliDiscovery,
@@ -267,6 +277,13 @@ function readAiLoopProvider(): AiLoopProviderPreference {
   return vscode.workspace
     .getConfiguration('mwnn-kanban')
     .get<AiLoopProviderPreference>('aiLoopProvider', 'prompt');
+}
+
+/** Configured AI loop concurrency; the licence and WIP caps apply later. */
+function readAiLoopConcurrencySetting(): number {
+  return readAiLoopConcurrency(
+    vscode.workspace.getConfiguration('mwnn-kanban').get<unknown>('aiLoopConcurrency', 1),
+  );
 }
 
 function readAiLoopReviewFreshDefinitions(): boolean {
@@ -718,6 +735,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     readRejectedAgentCliModels(context.globalState.get<unknown>(REJECTED_AGENT_CLI_MODELS_KEY), Date.now());
   // Pro registers its durable budget journal here; absent Pro, no gate applies.
   const launchGates = createAgentCliLaunchGateRegistry();
+  // Pro may register a higher AI loop concurrency cap; absent Pro, Free applies.
+  const aiLoopConcurrencyProviders = createAiLoopConcurrencyRegistry();
   const runRecordingHandoff: typeof runAgentCliCardHandoff = async (handoff, options) => {
     const launchGate = launchGates.current();
     const result = await runAgentCliCardHandoff(handoff, {
@@ -1299,7 +1318,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       // providers whose allowance is already spent, and the single-handoff
       // guard. The user's saved provider preference is never written to.
       const launchRun = createAgentCliLaunchScope();
-      const fallbackRunner = createAgentCliFallbackRunner({
+      // One fallback runner per concurrent slot: each keeps its own
+      // one-handoff-at-a-time guard, and a serial run only ever creates one.
+      const fallbackRunners = createSlotPool(() => createAgentCliFallbackRunner({
         initialTarget: cliTarget,
         runHandoff: runRecordingHandoff,
         launchScope: (id) => ({ runId: launchRun.runId, cardRunId: `${launchRun.runId}:${id}` }),
@@ -1376,7 +1397,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         },
         // The model a dispatch actually ran on, which is what the tally groups
         // by; a rejected or unconfigured model settles as the CLI's own default.
-        afterDispatch: (settlement) => budget.settle(settlement.model),
+        afterDispatch: (settlement) => budget.settle(settlement.model, settlement.card.id),
         createObserver: (target, request) => {
           const observer = createCliRunObserver(
             request.card,
@@ -1398,7 +1419,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             },
           };
         },
-      });
+      }));
 
       const runCliHandoff = async (
         kind: AgentCliHandoffKind,
@@ -1406,7 +1427,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         buildPrompt: (current: BoardCard) => string,
       ): Promise<{ readonly started: boolean; readonly activityBaseline?: number }> => {
         const attempt = await inFlightCardHandoffs.run(card.id, () =>
-          fallbackRunner.run({ kind, card, buildPrompt }));
+          fallbackRunners.use((runner) => runner.run({ kind, card, buildPrompt })));
         if (!attempt.started) {
           void vscode.window.showInformationMessage(
             'A handoff for this card is already in progress. Stop it or wait for it to finish.',
@@ -1469,6 +1490,27 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       };
     }
 
+    // Read once per run like the other loop settings. Chat handoffs share one
+    // chat conversation, so only CLI runs fill more than one slot.
+    const wipLimit = implementationWipLimit(store.getState());
+    const concurrencyProvider = aiLoopConcurrencyProviders.current();
+    const concurrency = resolveAiLoopConcurrency({
+      configured: selectedTarget.kind === 'cli' ? readAiLoopConcurrencySetting() : 1,
+      licenceCap: resolveAiLoopLicenceCap({
+        licensed: isProLicenseActive(),
+        ...(concurrencyProvider ? { provider: concurrencyProvider } : {}),
+        ...(wipLimit === undefined ? {} : { wipLimit }),
+      }),
+      ...(wipLimit === undefined ? {} : { wipLimit }),
+    });
+    const concurrencyNote = formatAiLoopConcurrencyNote(concurrency);
+    if (concurrencyNote) {
+      cliOutputChannel.info(concurrencyNote);
+      void vscode.window
+        .showInformationMessage(concurrencyNote, 'Get Pro')
+        .then((choice) => (choice === 'Get Pro' ? showUpgradePrompt(vscode.workspace.workspaceFolders?.[0]) : undefined));
+    }
+
     try {
       const summary = await vscode.window.withProgress(
         createAiLoopProgressOptions(vscode.ProgressLocation),
@@ -1491,6 +1533,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
               onEvent: (message) => progress.report({ message }),
               reviewFreshDefinitions: readAiLoopReviewFreshDefinitions(),
               verifyWithAi: readAiLoopVerifyCards(), requireIndependentEvidence: true,
+              concurrency: concurrency.effective,
+              ...(concurrencyNote ? { concurrencyNote } : {}),
             },
           );
         },
@@ -1846,6 +1890,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           vscode.workspace.getConfiguration('mwnn-kanban').get<unknown>('agentCliNoExtraChargesAcknowledged', true),
         ),
         register: (gate) => new vscode.Disposable(launchGates.register(gate)),
+      },
+      aiLoopConcurrency: {
+        version: 1,
+        freeCap: FREE_AI_LOOP_CONCURRENCY_CAP,
+        register: (provider) => new vscode.Disposable(aiLoopConcurrencyProviders.register(provider)),
       },
       copilotUsage: createCopilotUsageCapability({
         getSession: async () => vscode.authentication.getSession(
