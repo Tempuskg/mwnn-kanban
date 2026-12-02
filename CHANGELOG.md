@@ -5,6 +5,8 @@ All notable changes to MWNN Kanban are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.0.23] - 2026-12-02
+
 ### Added
 - The AI loop can work on more than one card at a time with an agent CLI. Set `mwnn-kanban.aiLoopConcurrency` (default `1`). Without Pro the loop runs at most 2 cards in parallel, and the implementation column's WIP limit also bounds it. When the licence cap is what limits the run, the loop says so ("Running 2 of 3 in parallel — more parallel runs need Pro") and offers the upgrade prompt. Parallel runs share the working tree, so prefer cards that touch separate files. Editor chat hand-offs still run one at a time.
 
