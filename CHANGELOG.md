@@ -5,6 +5,15 @@ All notable changes to MWNN Kanban are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.0.24] - 2026-12-06
+
+### Added
+- Expand Description, Acceptance criteria, or Activity to fill the card editor. Use Collapse or Escape to return to the full form and keep editing.
+- Backlog columns show a **Reprioritize** button that hands the column's cards to an AI chat agent to re-rank them by priority. The agent rewrites only each card's `position` and `updatedAt`; the board reloads in the new order. The button stays visible when Run With AI is off; clicking it then asks the user to enable that setting.
+
+### Changed
+- The bundled MWNN Card Authoring and Plan Import skills now treat Backlog top-to-bottom order as priority order (lowest `position` = highest priority). When prioritizing, agents place higher-priority cards above lower-priority ones instead of always appending after the current maximum.
+
 ## [1.0.23] - 2026-12-02
 
 ### Added
