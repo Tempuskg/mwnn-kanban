@@ -277,7 +277,9 @@ export type WebviewToHostMessage =
   | { readonly type: 'moveCard'; readonly cardId: string; readonly toColumnId: string; readonly toIndex: number }
   | { readonly type: 'setZoom'; readonly zoom: number }
   /** Persist the board-level "Hide blocked" view filter (view-only; no card writes). */
-  | { readonly type: 'setHideBlocked'; readonly hideBlocked: boolean };
+  | { readonly type: 'setHideBlocked'; readonly hideBlocked: boolean }
+  /** Hand the Backlog column's cards to an AI chat agent to re-rank by priority. */
+  | { readonly type: 'reprioritizeBacklog'; readonly columnId: string };
 
 /**
  * Model names to *suggest* for each agent CLI, sent to the webview with the
@@ -522,6 +524,8 @@ export function isWebviewToHostMessage(value: unknown): value is WebviewToHostMe
       return typeof value['zoom'] === 'number' && Number.isFinite(value['zoom']);
     case 'setHideBlocked':
       return typeof value['hideBlocked'] === 'boolean';
+    case 'reprioritizeBacklog':
+      return typeof value['columnId'] === 'string';
     default:
       return false;
   }

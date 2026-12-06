@@ -1,5 +1,6 @@
 import * as assert from 'node:assert/strict';
 import { suite, test } from 'node:test';
+import { serializeCard } from '../../src/serialization';
 import { BOARD_STATE_VERSION, isAssignee, isBoardState, type BoardState, type Card, type Column } from '../../src/types';
 import {
   addCard,
@@ -253,6 +254,33 @@ suite('board operations', () => {
     board = addCard(board, board.columns[0]!.id, 'Old');
     const cardId = board.columns[0]!.cards[0]!.id;
     const next = editCard(board, cardId, '   ');
+    assert.equal(next.columns[0]!.cards[0]!.title, 'Old');
+  });
+
+  test('editCard collapses line breaks before trimming and serializes one title line', () => {
+    let board = defaultBoard(['To Do']);
+    board = addCard(board, board.columns[0]!.id, 'Old');
+    const columnId = board.columns[0]!.id;
+    const cardId = board.columns[0]!.cards[0]!.id;
+    const next = editCard(board, cardId, 'Hello  \n\n  world\r\nagain');
+    const card = next.columns[0]!.cards[0]!;
+    assert.equal(card.title, 'Hello world again');
+
+    const markdown = serializeCard({
+      columnId,
+      position: 1000,
+      card,
+    });
+    const titleLines = markdown.split(/\r?\n/).filter((line) => /^title:\s/.test(line));
+    assert.equal(titleLines.length, 1);
+    assert.match(titleLines[0]!, /^title: Hello world again$/);
+  });
+
+  test('editCard leaves the title unchanged when the input is only whitespace and line breaks', () => {
+    let board = defaultBoard(['To Do']);
+    board = addCard(board, board.columns[0]!.id, 'Old');
+    const cardId = board.columns[0]!.cards[0]!.id;
+    const next = editCard(board, cardId, ' \n\r\n\t ');
     assert.equal(next.columns[0]!.cards[0]!.title, 'Old');
   });
 

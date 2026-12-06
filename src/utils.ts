@@ -50,8 +50,13 @@ export function makeId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${idCounter.toString(36)}`;
 }
 
+/**
+ * Card titles stay on one frontmatter line: collapse each CR/LF run (and any
+ * whitespace around it) to a single space, then trim. Empty results mean "keep
+ * the existing title". Keep in sync with `normalizeCardTitle` in media/board.js.
+ */
 function normalizeTitle(title: string): string | undefined {
-  const normalized = title.trim();
+  const normalized = title.replace(/[^\S\r\n]*[\r\n]+[^\S\r\n]*/g, ' ').trim();
   return normalized.length > 0 ? normalized : undefined;
 }
 

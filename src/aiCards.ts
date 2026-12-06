@@ -322,6 +322,14 @@ export interface PlanImportTarget {
   readonly existingCount: number;
 }
 
+/** Column metadata for a Backlog reprioritize hand-off prompt. */
+export interface ReprioritizeBacklogTarget {
+  readonly columnId: string;
+  readonly columnTitle: string;
+  /** How many cards currently sit in the Backlog column being re-ranked. */
+  readonly cardCount: number;
+}
+
 /**
  * Build the hand-off prompt for importing a written plan into Backlog cards. The
  * agent reads the plan, decomposes it into genuine work items, and writes one
@@ -405,6 +413,48 @@ export function buildPlanImportPrompt(
     'When you finish, report the result on its own line, exactly one of:',
     '  STATUS: DONE — the plan was imported or already synchronized (state outstanding item, existing match, and newly created card counts).',
     '  STATUS: BLOCKED: <reason> — include the supplied path for a file import and any inaccessible, invalid, ambiguous, or unreconciled item that needs a human.',
+  ].join('\n');
+}
+
+/**
+ * Build the hand-off prompt for re-ranking cards in a Backlog column by priority.
+ * The agent rewrites only each card's `position` and `updatedAt` so the highest-
+ * priority work sits at the top (lowest position). The prompt is self-contained.
+ */
+export function buildReprioritizeBacklogPrompt(
+  target: ReprioritizeBacklogTarget,
+  boardFolder: string,
+): string {
+  const cardsDir = `${boardFolder.replace(/\/+$/, '')}/cards`;
+
+  return [
+    'You are an AI agent re-ranking the Backlog column of a Methodology With No Name (MWNN) Kanban board by priority.',
+    'Do the actual reordering yourself by editing card files on disk — do not just describe a new order.',
+    '',
+    `Cards live under ${cardsDir}/<card-id>.md. Reorder only the cards whose frontmatter \`column\` is ${target.columnId} ("${target.columnTitle}"), which currently holds ${target.cardCount} card(s).`,
+    'Backlog order is priority order: the top card (lowest integer `position`) is the highest priority, and cards further down are lower priority.',
+    'Assign strictly ascending integer `position` values stepping by ~1000 (for example 1000, 2000, 3000, …) so the highest-priority card is first.',
+    'When a card lists another card in the same column in its `dependsOn`, rank that dependent card below every such prerequisite that is still in this column.',
+    'Follow any Backlog-priority guidance in the workspace AI instructions (for example `AGENTS.md`) when judging relative importance.',
+    '',
+    'Edit scope — allowed changes only:',
+    '  - Rewrite only the `position` and `updatedAt` frontmatter lines of cards whose `column` is that Backlog id.',
+    '  - Set `updatedAt` to the current Unix epoch milliseconds when you change `position`.',
+    '',
+    'Forbidden — do not do any of the following:',
+    '  - Change any other frontmatter key, including `id`, `title`, `column`, `assignee`, `dependsOn`, `scheduledFor`, `preferredModel`, `preferredModel.*`, `thinkingLevel.*`, or `createdAt`.',
+    '  - Change any card body (Description, Acceptance criteria, Activity, or any other section).',
+    '  - Edit cards whose `column` is not that Backlog id, or edit `columns.json`.',
+    '  - Create or delete any card files.',
+    '',
+    'Safe write rules:',
+    '  - Re-read each card file just before writing it. If its `column` is no longer that Backlog id, skip the card and leave it unchanged.',
+    '  - Read the whole file into memory first, then write the changed text back. Never open for write in a way that truncates the file before the read completes.',
+    '  - After writing, re-read every card you touched and confirm it still opens with its `---` frontmatter and `id`, and still has `## Description`, `## Acceptance criteria`, and `## Activity`. Repair a broken file before reporting done.',
+    '',
+    'When you finish, report the final top-to-bottom card ids (highest priority first) and end with exactly one of these lines:',
+    '  STATUS: DONE',
+    '  STATUS: BLOCKED: <reason>',
   ].join('\n');
 }
 

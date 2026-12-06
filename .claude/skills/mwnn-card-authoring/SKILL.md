@@ -91,11 +91,18 @@ What the slice of work is.
 - `column` (required) — a real column `id` from `columns.json` (e.g.
   `col-mqwk2njn-1`), **not** the column title.
 - `position` (required) — an integer that orders the card within its column,
-  ascending. New cards, and moves into non-`done` columns, go **after** the
-  current maximum position in that column, stepping by ~1000 (so if the
-  column's largest position is 4000, use 5000, 6000, …). When moving an
-  existing card into a column whose `role` is `done`, place it at the **top**
-  instead: assign a position strictly less than every other card already in
+  ascending. For ordinary placements (no intentional priority insert), new
+  cards and moves into non-`done` columns go **after** the current maximum
+  position in that column, stepping by ~1000 (so if the column's largest
+  position is 4000, use 5000, 6000, …). In the Backlog column (`role:
+  backlog`), top-to-bottom order is **priority order**: the top card (lowest
+  `position`) is highest priority and cards further down are lower priority.
+  When you intentionally prioritize Backlog work, assign `position` so
+  higher-priority cards sort above lower-priority ones (for example, step
+  ~1000 before the current minimum, or between neighbors) — do not append
+  high-priority work after lower-priority cards unless the human asks for a
+  different order. When moving an existing card into a column whose `role` is `done`,
+  place it at the **top** instead: assign a position strictly less than every other card already in
   that Done column (step ~1000 before the current minimum — e.g. if the lowest
   is 1000, use 0; if the lowest is 0, use -1000). Leave the relative order of
   the other Done cards unchanged so newest completed work stays first.
@@ -234,7 +241,10 @@ dispatch runs toward an outcome that was known before it started.
 ## Rules
 
 - Keep files minimal and valid; a malformed file is skipped on reload.
-- Preserve the order you intend by assigning ascending `position` values.
+- Preserve the order you intend by assigning ascending `position` values. In
+  Backlog that order is priority (top = highest); when prioritizing, place
+  higher-priority cards above lower-priority ones rather than always appending
+  after the maximum.
 - When moving a card into a `done` column, put it at the top (position strictly
   below the current minimum). Do not append after the maximum for Done moves.
 - Do not renumber or rewrite existing cards when adding new ones.

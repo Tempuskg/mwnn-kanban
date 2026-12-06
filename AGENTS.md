@@ -93,7 +93,7 @@ What the slice is.
 Rules for direct board edits:
 
 - Treat `columns.json` and `cards/*.md` as the only canonical board state. Do not look for task state in workspace memento.
-- Move a card by editing its `column` and `position` frontmatter. Column order lives only in `columns.json`. When the destination column's `role` is `done`, place the card at the **top** of that column: assign a `position` strictly less than every other card already there (step ~1000 before the current minimum). Leave the relative order of the other Done cards unchanged. For non-`done` columns, append after the current maximum position unless a specific order is required.
+- Move a card by editing its `column` and `position` frontmatter. Column order lives only in `columns.json`. When the destination column's `role` is `done`, place the card at the **top** of that column: assign a `position` strictly less than every other card already there (step ~1000 before the current minimum). Leave the relative order of the other Done cards unchanged. In the Backlog column (`role: backlog`), top-to-bottom order is priority order: the top card (lowest `position`) is highest priority and lower cards are lower priority — place or leave the most important items first, and do not append high-priority work after lower-priority cards unless the human asks for a different order. For other non-`done` columns, and for ordinary Backlog placements that are not intentional priority inserts, append after the current maximum position unless a specific order is required.
 - `scheduledFor` is an optional, JSON-quoted local wall time at minute precision, e.g. `scheduledFor: "2026-11-01T09:30"` (`YYYY-MM-DDTHH:mm`, no timezone or UTC conversion). Date-only `YYYY-MM-DD` normalizes to local midnight (`T00:00`); invalid values are ignored. Omit the key to clear. While now is strictly before the schedule, the card is blocked alongside unfinished dependencies: it cannot advance past Ready, is excluded from Ready reverse-WIP, and the AI Loop skips it. At or after the time, only the schedule hold expires; dependencies still apply. Blocked cards beyond Ready are relocated back to Ready. Import only explicit start/not-before schedules, never deadlines or metadata dates.
 - A card counts as "defined" for Ready reverse-WIP when `## Description` is non-empty.
 - Respect `wipLimit` on flow columns and `reverseWip` on the Ready column when claiming or moving work.
@@ -340,7 +340,12 @@ is not a card.
   time; unfinished dependencies still apply afterward. Follow **Scheduling a
   card** in the MWNN Card Authoring skill.
 - Place every card in the Backlog column (the column whose `role` is `backlog`,
-  or the first column if none), preserving plan order via ascending `position`.
+  or the first column if none). Backlog top-to-bottom order is priority order
+  (lowest `position` = highest priority). Preserve plan order via ascending
+  `position` when the plan's sequence is the intended priority; when the plan
+  or human states a different priority, assign positions so higher-priority
+  cards sort above lower-priority ones — do not append high-priority work
+  after lower-priority cards unless asked.
 
 ## Dependencies
 
@@ -457,11 +462,18 @@ What the slice of work is.
 - `column` (required) — a real column `id` from `columns.json` (e.g.
   `col-mqwk2njn-1`), **not** the column title.
 - `position` (required) — an integer that orders the card within its column,
-  ascending. New cards, and moves into non-`done` columns, go **after** the
-  current maximum position in that column, stepping by ~1000 (so if the
-  column's largest position is 4000, use 5000, 6000, …). When moving an
-  existing card into a column whose `role` is `done`, place it at the **top**
-  instead: assign a position strictly less than every other card already in
+  ascending. For ordinary placements (no intentional priority insert), new
+  cards and moves into non-`done` columns go **after** the current maximum
+  position in that column, stepping by ~1000 (so if the column's largest
+  position is 4000, use 5000, 6000, …). In the Backlog column (`role:
+  backlog`), top-to-bottom order is **priority order**: the top card (lowest
+  `position`) is highest priority and cards further down are lower priority.
+  When you intentionally prioritize Backlog work, assign `position` so
+  higher-priority cards sort above lower-priority ones (for example, step
+  ~1000 before the current minimum, or between neighbors) — do not append
+  high-priority work after lower-priority cards unless the human asks for a
+  different order. When moving an existing card into a column whose `role` is `done`,
+  place it at the **top** instead: assign a position strictly less than every other card already in
   that Done column (step ~1000 before the current minimum — e.g. if the lowest
   is 1000, use 0; if the lowest is 0, use -1000). Leave the relative order of
   the other Done cards unchanged so newest completed work stays first.
@@ -569,12 +581,41 @@ Always include these three level-2 headings in this order, even when empty:
   "defined" (for the Ready column's reverse-WIP) only when this is non-empty.
 - `## Acceptance criteria` — a markdown checklist (`- [ ] …`) of verifiable
   conditions, or empty.
-- `## Activity` — a dated log; leave empty for a freshly created card.
+- `## Activity` — a log of entries, each headed
+  `### <ISO 8601 UTC timestamp> - <summary>`, e.g.
+  `### 2026-11-18T12:45:40.027Z - Workflow pin applied locally`. Use the same
+  form as the AI loop's own entries so agent and loop entries sort and read
+  consistently; do not write date-only headings. Leave empty for a freshly
+  created card.
+
+### Criteria that need a human gate
+
+Some criteria can only be met after an action an agent may not take without
+the person's approval: pushing, deploying, publishing, or making paid calls.
+An unattended AI-loop dispatch cannot get that approval, so a card that mixes
+such a criterion with the implementation can only ever end `STATUS: BLOCKED`.
+When authoring a card, handle every gated criterion in one of two ways:
+
+- **Split it out (preferred).** Move the gated criteria to a follow-up card
+  with `dependsOn: [<implementation card id>]`, assigned `{ kind: human }`, or
+  dispatched to AI only once the approval exists. The implementation card then
+  lists only criteria the agent can verify on its own and can end
+  `STATUS: DONE`.
+- **Keep it, and plan the stop.** Name the gate in `## Description` and state
+  the expected stopping point, e.g. "Stops at `STATUS: BLOCKED: awaiting push
+  approval` once criteria 1–4 are verified." Reviewers then read the block as
+  planned progress rather than a failure.
+
+Never leave a gated criterion on an AI card without one of these, or the
+dispatch runs toward an outcome that was known before it started.
 
 ## Rules
 
 - Keep files minimal and valid; a malformed file is skipped on reload.
-- Preserve the order you intend by assigning ascending `position` values.
+- Preserve the order you intend by assigning ascending `position` values. In
+  Backlog that order is priority (top = highest); when prioritizing, place
+  higher-priority cards above lower-priority ones rather than always appending
+  after the maximum.
 - When moving a card into a `done` column, put it at the top (position strictly
   below the current minimum). Do not append after the maximum for Done moves.
 - Do not renumber or rewrite existing cards when adding new ones.

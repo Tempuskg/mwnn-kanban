@@ -55,6 +55,61 @@
   }
 
   /**
+   * Visible labels for the shared expand/collapse control on every card-editor
+   * textarea. Keyboard users get Escape to collapse and Ctrl/Cmd+Shift+E to
+   * toggle while the field is focused; the button itself is also focusable.
+   * @param {boolean} expanded
+   * @returns {{ buttonText: string, ariaLabel: string, title: string, ariaExpanded: 'true' | 'false' }}
+   */
+  function cardFieldExpandControl(expanded) {
+    if (expanded) {
+      return {
+        buttonText: 'Collapse',
+        ariaLabel: 'Collapse field to the normal multi-field edit view',
+        title: 'Collapse field (Esc)',
+        ariaExpanded: 'true',
+      };
+    }
+    return {
+      buttonText: 'Expand',
+      ariaLabel: 'Expand field to fill the card editor',
+      title: 'Expand field (Ctrl+Shift+E)',
+      ariaExpanded: 'false',
+    };
+  }
+
+  /**
+   * True when a keydown should toggle textarea expand/collapse.
+   * @param {{ key: string, ctrlKey: boolean, metaKey: boolean, shiftKey: boolean }} event
+   */
+  function isCardFieldExpandShortcut(event) {
+    return (event.ctrlKey || event.metaKey) && event.shiftKey && (event.key === 'E' || event.key === 'e');
+  }
+
+  /**
+   * Card titles are stored on a single frontmatter line, so CR/LF runs (and any
+   * whitespace around them) collapse to one space. Trim is applied after that.
+   * Keep in sync with `normalizeTitle` in src/utils.ts.
+   * @param {unknown} value
+   * @returns {string}
+   */
+  function normalizeCardTitle(value) {
+    if (typeof value !== 'string') {
+      return '';
+    }
+    return value.replace(/[^\S\r\n]*[\r\n]+[^\S\r\n]*/g, ' ').trim();
+  }
+
+  /**
+   * Collapse line breaks in a pasted or dropped title fragment without trimming
+   * the surrounding field value.
+   * @param {string} value
+   */
+  function collapseTitleLineBreaks(value) {
+    return value.replace(/[^\S\r\n]*[\r\n]+[^\S\r\n]*/g, ' ');
+  }
+
+  /**
    * The model names to suggest for one agent CLI, taken from the per-provider
    * list the extension host sends with the board (`modelSuggestions` on the
    * `state` message). The webview has no access to settings, so this is the
@@ -283,6 +338,9 @@
       requestCardPathCopy,
       columnChangeMove,
       createCardPathCopyFeedback,
+      cardFieldExpandControl,
+      isCardFieldExpandShortcut,
+      normalizeCardTitle,
       modelSuggestionsFor,
       modelPickerContent,
       createPreferredModelDrafts,
@@ -902,6 +960,22 @@
     });
 
     actions.append(configure);
+
+    // Backlog-only control: always visible on Backlog. The host still refuses the
+    // hand-off when Run With AI is off (same pattern as Import Plan).
+    if (column.role === 'backlog') {
+      const reprioritize = document.createElement('button');
+      reprioritize.className = 'column-action';
+      reprioritize.type = 'button';
+      reprioritize.textContent = 'Reprioritize';
+      reprioritize.title = `Reprioritize ${column.title} with AI`;
+      reprioritize.setAttribute('aria-label', `Reprioritize ${column.title} with AI`);
+      reprioritize.addEventListener('click', () => {
+        vscode.postMessage({ type: 'reprioritizeBacklog', columnId: column.id });
+      });
+      actions.append(reprioritize);
+    }
+
     return actions;
   }
 
@@ -1499,7 +1573,7 @@
     const form = document.createElement('div');
     form.className = 'card-modal-form';
 
-    const titleInput = renderTextInput('Title', record.card.title);
+    const titleInput = renderTitleField(record.card.title);
     const columnSelector = renderColumnSelectorField(record.column.id);
     const descriptionInput = renderTextArea('Description', record.card.description ?? '', 6);
     const acceptanceInput = renderTextArea('Acceptance criteria', record.card.acceptanceCriteria ?? '', 5);
@@ -1697,8 +1771,8 @@
   }
 
   function cardFormHasChanges(card, fields) {
-    const nextTitle = normalizeText(fields.title.value);
-    if (nextTitle !== normalizeText(card.title)) {
+    const nextTitle = normalizeCardTitle(fields.title.value);
+    if (nextTitle !== normalizeCardTitle(card.title)) {
       return true;
     }
 
@@ -1822,20 +1896,194 @@
   }
 
   function renderTextArea(labelText, value, rows) {
-    const wrapper = document.createElement('label');
+    const fieldId = `card-field-${labelText.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${Math.random().toString(36).slice(2, 8)}`;
+
+    const wrapper = document.createElement('div');
     wrapper.className = 'card-field';
 
-    const label = document.createElement('span');
+    const header = document.createElement('div');
+    header.className = 'card-field-header';
+
+    const label = document.createElement('label');
     label.className = 'card-field-label';
+    label.htmlFor = fieldId;
     label.textContent = labelText;
 
+    const expand = document.createElement('button');
+    expand.type = 'button';
+    expand.className = 'card-field-expand';
+
     const input = document.createElement('textarea');
+    input.id = fieldId;
     input.className = 'card-field-textarea';
     input.rows = rows;
     input.value = value;
 
-    wrapper.append(label, input);
+    const isExpanded = () => wrapper.classList.contains('card-field--expanded');
+
+    const paintExpandChrome = (nextExpanded) => {
+      const labels = cardFieldExpandControl(nextExpanded);
+      expand.textContent = labels.buttonText;
+      expand.setAttribute('aria-label', `${labels.ariaLabel}: ${labelText}`);
+      expand.title = labels.title;
+      expand.setAttribute('aria-expanded', labels.ariaExpanded);
+      wrapper.classList.toggle('card-field--expanded', nextExpanded);
+    };
+
+    const applyExpandState = (nextExpanded) => {
+      if (nextExpanded === isExpanded()) {
+        return;
+      }
+
+      const dialog = wrapper.closest('.card-modal');
+      if (nextExpanded && dialog) {
+        for (const other of dialog.querySelectorAll('.card-field.card-field--expanded')) {
+          if (other !== wrapper) {
+            other.dispatchEvent(new CustomEvent('mwnn-card-field-collapse'));
+          }
+        }
+      }
+
+      paintExpandChrome(nextExpanded);
+
+      if (!dialog) {
+        return;
+      }
+      dialog.classList.toggle(
+        'card-modal--field-expanded',
+        Boolean(dialog.querySelector('.card-field--expanded')),
+      );
+    };
+
+    paintExpandChrome(false);
+
+    wrapper.addEventListener('mwnn-card-field-collapse', () => {
+      applyExpandState(false);
+    });
+
+    expand.addEventListener('click', () => {
+      applyExpandState(!isExpanded());
+      input.focus();
+    });
+
+    input.addEventListener('keydown', (event) => {
+      if (isCardFieldExpandShortcut(event)) {
+        event.preventDefault();
+        applyExpandState(!isExpanded());
+        return;
+      }
+      if (event.key === 'Escape' && isExpanded()) {
+        event.preventDefault();
+        event.stopPropagation();
+        applyExpandState(false);
+      }
+    });
+
+    expand.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && isExpanded()) {
+        event.preventDefault();
+        event.stopPropagation();
+        applyExpandState(false);
+        input.focus();
+      }
+    });
+
+    header.append(label, expand);
+    wrapper.append(header, input);
     return { wrapper, input };
+  }
+
+  /**
+   * Card Title editor: a wrapping, auto-growing textarea that still saves as one
+   * frontmatter line. Reuses renderTextArea so Expand/Collapse stays shared.
+   * @param {string} value
+   */
+  function renderTitleField(value) {
+    const field = renderTextArea('Title', value, 1);
+    field.wrapper.classList.add('card-field--title');
+    field.input.classList.add('card-field-textarea--title');
+    bindSingleLineTitleField(field.input);
+    return field;
+  }
+
+  /**
+   * Keep the Title textarea single-line in storage: block Enter (except IME
+   * commit), collapse pasted/dropped line breaks, and grow height to fit wrap.
+   * @param {HTMLTextAreaElement} input
+   */
+  function bindSingleLineTitleField(input) {
+    const fitHeight = () => {
+      if (input.closest('.card-field--expanded')) {
+        input.style.height = '';
+        return;
+      }
+      input.style.height = 'auto';
+      input.style.height = `${input.scrollHeight}px`;
+    };
+
+    const insertCollapsedText = (raw) => {
+      const inserted = collapseTitleLineBreaks(raw);
+      const start = input.selectionStart ?? input.value.length;
+      const end = input.selectionEnd ?? start;
+      input.setRangeText(inserted, start, end, 'end');
+      fitHeight();
+    };
+
+    input.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter') {
+        return;
+      }
+      // Let IME composition commit on Enter; only block a real newline.
+      if (event.isComposing || event.keyCode === 229) {
+        return;
+      }
+      event.preventDefault();
+    });
+
+    input.addEventListener('paste', (event) => {
+      const pasted = event.clipboardData?.getData('text');
+      if (typeof pasted !== 'string') {
+        return;
+      }
+      event.preventDefault();
+      insertCollapsedText(pasted);
+    });
+
+    input.addEventListener('drop', (event) => {
+      const dropped = event.dataTransfer?.getData('text');
+      if (typeof dropped !== 'string' || dropped.length === 0) {
+        return;
+      }
+      event.preventDefault();
+      input.focus();
+      insertCollapsedText(dropped);
+    });
+
+    input.addEventListener('input', () => {
+      const collapsed = collapseTitleLineBreaks(input.value);
+      if (collapsed !== input.value) {
+        const start = input.selectionStart ?? collapsed.length;
+        const end = input.selectionEnd ?? start;
+        input.value = collapsed;
+        const max = collapsed.length;
+        input.setSelectionRange(Math.min(start, max), Math.min(end, max));
+      }
+      fitHeight();
+    });
+
+    const field = input.closest('.card-field');
+    if (field && typeof MutationObserver !== 'undefined') {
+      const classObserver = new MutationObserver(() => fitHeight());
+      classObserver.observe(field, { attributes: true, attributeFilter: ['class'] });
+    }
+
+    const widthTarget = input.parentElement;
+    if (widthTarget && typeof ResizeObserver !== 'undefined') {
+      const sizeObserver = new ResizeObserver(() => fitHeight());
+      sizeObserver.observe(widthTarget);
+    }
+
+    requestAnimationFrame(fitHeight);
   }
 
   /**
@@ -2881,7 +3129,7 @@
   }
 
   function saveCardDetails(card, fields) {
-    const nextTitle = normalizeText(fields.title.value);
+    const nextTitle = normalizeCardTitle(fields.title.value);
     if (nextTitle.length > 0 && nextTitle !== card.title) {
       post({ type: 'editCard', cardId: card.id, title: nextTitle });
     }

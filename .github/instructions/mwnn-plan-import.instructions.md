@@ -104,7 +104,12 @@ is not a card.
   time; unfinished dependencies still apply afterward. Follow **Scheduling a
   card** in the MWNN Card Authoring skill.
 - Place every card in the Backlog column (the column whose `role` is `backlog`,
-  or the first column if none), preserving plan order via ascending `position`.
+  or the first column if none). Backlog top-to-bottom order is priority order
+  (lowest `position` = highest priority). Preserve plan order via ascending
+  `position` when the plan's sequence is the intended priority; when the plan
+  or human states a different priority, assign positions so higher-priority
+  cards sort above lower-priority ones — do not append high-priority work
+  after lower-priority cards unless asked.
 
 ## Dependencies
 

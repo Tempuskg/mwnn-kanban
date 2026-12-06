@@ -979,9 +979,38 @@ body {
   gap: 6px;
 }
 
+.card-field-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
 .card-field-label {
   font-size: 0.85rem;
   font-weight: 600;
+}
+
+.card-field-expand {
+  flex: 0 0 auto;
+  padding: 2px 8px;
+  border: 1px solid var(--vscode-button-border, var(--vscode-input-border, transparent));
+  border-radius: 4px;
+  background: var(--vscode-button-secondaryBackground, transparent);
+  color: var(--vscode-button-secondaryForeground, var(--vscode-foreground));
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.8rem;
+  line-height: 1.4;
+}
+
+.card-field-expand:hover {
+  background: var(--vscode-list-hoverBackground);
+}
+
+.card-field-expand:focus-visible {
+  border-color: var(--vscode-focusBorder);
+  outline: none;
 }
 
 .card-field-help {
@@ -1012,6 +1041,47 @@ body {
 .card-field-textarea {
   resize: vertical;
   min-height: 96px;
+}
+
+/* Title wraps and grows to its content; override the multi-line min-height. */
+.card-field-textarea.card-field-textarea--title {
+  min-height: 0;
+  resize: none;
+  overflow-x: hidden;
+  overflow-y: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  word-break: break-word;
+}
+
+.card-field--expanded .card-field-textarea--title {
+  overflow-y: auto;
+}
+
+.card-modal--field-expanded {
+  box-sizing: border-box;
+  height: calc(100vh - 32px);
+}
+
+/* One expanded textarea fills the modal form; siblings stay mounted but hidden
+   so their values, caret, and scroll positions survive collapse. */
+.card-modal--field-expanded .card-modal-form > .card-field:not(.card-field--expanded) {
+  display: none;
+}
+
+.card-modal--field-expanded .card-modal-form {
+  overflow: hidden;
+}
+
+.card-field--expanded {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.card-field--expanded .card-field-textarea {
+  flex: 1 1 0;
+  min-height: 0;
+  resize: none;
 }
 
 .card-assignee-row {

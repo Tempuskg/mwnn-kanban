@@ -6,6 +6,7 @@ import {
   buildCardPrompt,
   buildCardVerificationPrompt,
   buildPlanImportPrompt,
+  buildReprioritizeBacklogPrompt,
   findAiCardSelection,
   formatActivityEntry,
   formatDefinitionHandoffEntry,
@@ -317,6 +318,40 @@ suite('ai card helpers', () => {
     assert.doesNotMatch(prompt, /Read the plan document at this path/);
     assert.doesNotMatch(prompt, /verify that the supplied path exists/i);
     assert.match(prompt, /same plan again must be idempotent/i);
+  });
+
+  test('buildReprioritizeBacklogPrompt names the column, ordering rules, edit limits, and STATUS', () => {
+    const prompt = buildReprioritizeBacklogPrompt(
+      { columnId: 'col-backlog', columnTitle: 'Backlog', cardCount: 5 },
+      '.mwnn/',
+    );
+
+    assert.match(prompt, /\.mwnn\/cards/);
+    assert.match(prompt, /col-backlog/);
+    assert.match(prompt, /"Backlog"/);
+    assert.match(prompt, /5 card\(s\)/);
+    assert.match(prompt, /highest priority/i);
+    assert.match(prompt, /strictly ascending integer `position`/i);
+    assert.match(prompt, /stepping by ~1000/);
+    assert.match(prompt, /dependsOn/);
+    assert.match(prompt, /AGENTS\.md/);
+    assert.match(prompt, /only the `position` and `updatedAt`/);
+    assert.match(prompt, /assignee/);
+    assert.match(prompt, /preferredModel\.\*/);
+    assert.match(prompt, /thinkingLevel\.\*/);
+    assert.match(prompt, /columns\.json/);
+    assert.match(prompt, /Create or delete/);
+    assert.match(prompt, /Re-read each card file just before writing/i);
+    assert.match(prompt, /skip the card/i);
+    assert.match(prompt, /Read the whole file into memory first/i);
+    assert.match(prompt, /Never open for write in a way that truncates/i);
+    assert.match(prompt, /re-read every card you touched/i);
+    assert.match(prompt, /## Description/);
+    assert.match(prompt, /## Acceptance criteria/);
+    assert.match(prompt, /## Activity/);
+    assert.match(prompt, /top-to-bottom card ids/i);
+    assert.match(prompt, /STATUS: DONE/);
+    assert.match(prompt, /STATUS: BLOCKED: <reason>/);
   });
 
   test('formatDefinitionHandoffEntry records the provider and a timestamped definition note', () => {

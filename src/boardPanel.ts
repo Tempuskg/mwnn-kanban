@@ -56,6 +56,8 @@ export interface BoardPanelDeps {
   /** Starts or resumes a Human card's AI-guided interview in a chat. */
   readonly startCardInterview: (cardId: string) => Promise<void>;
   readonly fillCardDefinition: (cardId: string) => Promise<void>;
+  /** Hand a Backlog column to an AI chat agent to re-rank its cards by priority. */
+  readonly reprioritizeBacklog: (columnId: string) => Promise<void>;
   /**
    * Workspace memento for board view preferences (zoom, hide-blocked) so they
    * survive closing and reopening the panel in the same workspace.
@@ -469,6 +471,9 @@ export class BoardPanel {
       case 'fillCardDefinition':
         await this.deps.fillCardDefinition(message.cardId);
         break;
+      case 'reprioritizeBacklog':
+        await this.deps.reprioritizeBacklog(message.columnId);
+        return;
       case 'offerCardDefinition':
         await this.offerDefinition(message.cardId);
         return;

@@ -58,6 +58,7 @@ suite('webview protocol', () => {
     assert.equal(isWebviewToHostMessage({ type: 'setZoom', zoom: 1.5 }), true);
     assert.equal(isWebviewToHostMessage({ type: 'setHideBlocked', hideBlocked: true }), true);
     assert.equal(isWebviewToHostMessage({ type: 'setHideBlocked', hideBlocked: false }), true);
+    assert.equal(isWebviewToHostMessage({ type: 'reprioritizeBacklog', columnId: 'col-backlog' }), true);
   });
 
   test('rejects malformed or unsupported messages', () => {
@@ -101,6 +102,8 @@ suite('webview protocol', () => {
     assert.equal(isWebviewToHostMessage({ type: 'setZoom', zoom: Number.NaN }), false);
     assert.equal(isWebviewToHostMessage({ type: 'setHideBlocked', hideBlocked: 'yes' }), false);
     assert.equal(isWebviewToHostMessage({ type: 'setHideBlocked' }), false);
+    assert.equal(isWebviewToHostMessage({ type: 'reprioritizeBacklog' }), false);
+    assert.equal(isWebviewToHostMessage({ type: 'reprioritizeBacklog', columnId: 1 }), false);
     assert.equal(isWebviewToHostMessage({ type: 'archiveCard', cardId: 'card-1' }), false);
   });
 });

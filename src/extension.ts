@@ -107,6 +107,7 @@ import {
   buildCardHandoffPrompt,
   buildCardVerificationPrompt,
   buildPlanImportPrompt,
+  buildReprioritizeBacklogPrompt,
   findAiCardSelection,
   formatDefinitionHandoffEntry,
   formatHandoffEntry,
@@ -1132,6 +1133,49 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     );
   };
 
+  const reprioritizeBacklog = async (columnId: string): Promise<void> => {
+    if (!readEnableRunWithAI()) {
+      void vscode.window.showInformationMessage(
+        'Enable "MWNN Kanban: Run With AI" in settings to reprioritize the backlog with AI.',
+      );
+      return;
+    }
+
+    // Materialize the board on disk first so the agent edits real card files.
+    const state = await store.ensurePersisted();
+    const column = state.columns.find((entry) => entry.id === columnId);
+    if (!column || column.role !== 'backlog') {
+      // Unknown id or a non-Backlog column: ignore quietly, matching a no-op host route.
+      return;
+    }
+    if (column.cards.length < 2) {
+      void vscode.window.showInformationMessage(
+        `Nothing to reprioritize in ${column.title}: add at least two cards first.`,
+      );
+      return;
+    }
+
+    const target = await pickChatProvider();
+    if (!target) {
+      return;
+    }
+
+    const normalizedBoardFolder = boardFolder.replace(/\\/g, '/').replace(/\/+$/, '');
+    const prompt = buildReprioritizeBacklogPrompt(
+      { columnId: column.id, columnTitle: column.title, cardCount: column.cards.length },
+      normalizedBoardFolder,
+    );
+    const handedOff = await handOffPromptToChat(target, prompt, `${column.title} backlog`);
+    if (!handedOff) {
+      return;
+    }
+
+    openBoard().postState();
+    void vscode.window.showInformationMessage(
+      `Handed the ${column.title} backlog to ${editorChatLabel(target.provider)} to reprioritize. The board reloads as the agent rewrites card positions.`,
+    );
+  };
+
   // At most one AI loop runs at a time. The flag stops either execution mode;
   // for CLI mode, the AbortController also terminates the active child process.
   // The pause gate holds the run between actions without touching either.
@@ -1689,6 +1733,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     stopCardRun: stopCardCliRun,
     startCardInterview: startCardInterviewSelection,
     fillCardDefinition: fillCardDefinitionWithAI,
+    reprioritizeBacklog,
     zoomMemento: context.workspaceState,
   };
 
