@@ -5,6 +5,15 @@ All notable changes to MWNN Kanban are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.0.25] - 2026-12-09
+
+### Added
+- When a card file cannot be read, the warning now offers **Repair** and **Open File**. Repair rewrites the file in the standard card format and keeps its text. It takes a missing `id` from the file name, maps a column written as its title (such as `Ready`) to the column's id, and puts a card with a missing or unknown column in Backlog. It puts a card with no `position` at the end of its column, converts an ISO-date `createdAt` (or sets a missing one to now), and drops an unreadable `assignee` or `dependsOn`. A file with no `---` frontmatter block is left as is, with an option to open it.
+
+### Fixed
+- Card files written by AI agents from memory no longer drop off the board. The board now reads `columnId:` as `column:`, reads a bare `assignee: AI` or `assignee: human`, and matches the `## Description`, `## Acceptance criteria`, and `## Activity` headings regardless of case (`## Activity Log` also works). Before, `## Acceptance Criteria` folded the checklist into the description. The next save writes the card back in the standard format.
+- Pro: lock files (a name ending in `.lock` or containing `.lock.`, such as chat-commit's autosave locks) no longer count as project activity, and the watcher ignores create and change events for existing folders. A tool that locked and released a file every few minutes no longer adds hours to a project nobody was working on. Existing time slices are not rewritten; remove them with timesheet corrections.
+
 ## [1.0.24] - 2026-12-06
 
 ### Added
