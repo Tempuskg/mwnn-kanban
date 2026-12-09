@@ -3,6 +3,7 @@ import * as fsPromises from 'node:fs/promises';
 import * as os from 'node:os';
 import * as vscode from 'vscode';
 import { registerAgentCliSettingsPanel } from './agentCliSettingsPanel';
+import { repairUnreadableCards } from './cardRepair';
 import { createAiLoopProgressOptions, createStatusBarProgressOptions } from './aiLoopProgress';
 import { createAiLoopPauseGate, type AiLoopPauseGate } from './aiLoopPause';
 import { createPortfolioCliLoopCapability, isPortfolioPrimaryBoard } from './portfolioCliLoop';
@@ -588,10 +589,52 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         return;
       }
       const names = files.map((file) => `${boardFolder}/cards/${file.fileName}`).join(', ');
-      void vscode.window.showWarningMessage(
-        `MWNN Kanban could not read ${files.length === 1 ? 'a card file' : `${files.length} card files`}: ${names} (${first.reason}). ` +
-          'Other cards still refresh; fix or restore the file to edit the board again.',
-      );
+      const repairAction = 'Repair';
+      const openAction = 'Open File';
+      const openCardFile = (fileName: string): void => {
+        void vscode.window.showTextDocument(vscode.Uri.joinPath(workspaceRoot, boardFolder, 'cards', fileName));
+      };
+      void vscode.window
+        .showWarningMessage(
+          `MWNN Kanban could not read ${files.length === 1 ? 'a card file' : `${files.length} card files`}: ${names} (${first.reason}). ` +
+            'Other cards still refresh; repair, fix, or restore the file to edit the board again.',
+          repairAction,
+          openAction,
+        )
+        .then(async (choice) => {
+          if (choice === openAction) {
+            openCardFile(first.fileName);
+            return;
+          }
+          if (choice !== repairAction) {
+            return;
+          }
+          try {
+            const outcome = await repairUnreadableCards(workspaceFs, boardFolder, files);
+            if (outcome.repaired.length > 0) {
+              const details = outcome.repaired
+                .map((entry) => `${entry.fileName}${entry.fixes.length > 0 ? ` (${entry.fixes.join('; ')})` : ''}`)
+                .join(', ');
+              void vscode.window.showInformationMessage(
+                `MWNN Kanban repaired ${outcome.repaired.length === 1 ? 'a card file' : `${outcome.repaired.length} card files`}: ${details}.`,
+              );
+            }
+            const failed = outcome.failed[0];
+            if (failed !== undefined) {
+              const choiceAfter = await vscode.window.showWarningMessage(
+                `MWNN Kanban could not repair ${outcome.failed.map((file) => file.fileName).join(', ')} (${failed.reason}). Fix or restore it by hand.`,
+                openAction,
+              );
+              if (choiceAfter === openAction) {
+                openCardFile(failed.fileName);
+              }
+            }
+          } catch (error) {
+            void vscode.window.showErrorMessage(
+              `MWNN Kanban could not repair card files: ${error instanceof Error ? error.message : String(error)}`,
+            );
+          }
+        });
     },
   });
 

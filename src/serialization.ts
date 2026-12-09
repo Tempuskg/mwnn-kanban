@@ -115,7 +115,7 @@ export function parseCard(text: string): CardDocument {
 
   const id = requireString(frontmatter, 'id');
   const title = requireString(frontmatter, 'title');
-  const columnId = requireString(frontmatter, 'column');
+  const columnId = requireString(frontmatter, readColumnKey(frontmatter));
   const position = requireNumber(frontmatter, 'position');
   const createdAt = requireNumber(frontmatter, 'createdAt');
   const updatedAt = optionalNumber(frontmatter, 'updatedAt');
@@ -157,6 +157,158 @@ export function parseCard(text: string): CardDocument {
   }
 
   return { columnId, position, card };
+}
+
+export interface CardRepairContext {
+  /** The card file's name, e.g. `card-abc.md`; its base name supplies a missing `id`. */
+  readonly fileName: string;
+  /** The board's columns, to map a column title onto its id and to place a card with no column. */
+  readonly columns: readonly Pick<ColumnConfig, 'id' | 'title' | 'role'>[];
+  /** Epoch ms; fills a missing `createdAt` and a missing `position` (which sorts it last). */
+  readonly now: number;
+}
+
+export type CardRepairResult =
+  | { readonly ok: true; readonly text: string; readonly fixes: readonly string[] }
+  | { readonly ok: false; readonly reason: string };
+
+/**
+ * Rewrite a card file that {@link parseCard} rejects into the canonical shape,
+ * recovering what can be recovered without guessing at the user's intent:
+ * a missing `id` comes from the file name, a column given by title maps onto
+ * that column's id, a missing column falls back to the backlog (or first)
+ * column, a missing or non-numeric `position` sorts the card last, a missing
+ * `createdAt` is now (an ISO date is converted), and an unparseable optional
+ * key (`assignee`, `dependsOn`, `updatedAt`) is dropped. Body text is kept.
+ * A file with no frontmatter block at all is left alone.
+ */
+export function repairCardText(text: string, context: CardRepairContext): CardRepairResult {
+  const normalized = normalizeNewlines(text);
+  const match = normalized.match(/^\uFEFF?\s*---\n([\s\S]*?)\n---\n?([\s\S]*)$/);
+  if (!match) {
+    return { ok: false, reason: 'the file has no --- frontmatter block' };
+  }
+
+  let frontmatter: Record<string, string>;
+  try {
+    frontmatter = parseLenientFrontmatter(match[1] ?? '');
+  } catch (error) {
+    return { ok: false, reason: error instanceof Error ? error.message : String(error) };
+  }
+  const body = match[2] ?? '';
+  const fixes: string[] = [];
+
+  if (frontmatter['id'] === undefined || parseScalarSafe(frontmatter['id']) === '') {
+    frontmatter['id'] = context.fileName.replace(/\.md$/i, '');
+    fixes.push('set id from the file name');
+  }
+  if (frontmatter['title'] === undefined || parseScalarSafe(frontmatter['title']) === '') {
+    frontmatter['title'] = 'Untitled card';
+    fixes.push('added a placeholder title');
+  }
+
+  const columnKey = readColumnKey(frontmatter);
+  const rawColumn = frontmatter[columnKey] === undefined ? '' : parseScalarSafe(frontmatter[columnKey]);
+  delete frontmatter['columnId'];
+  const byId = context.columns.find((column) => column.id === rawColumn);
+  const byTitle = context.columns.find((column) => column.title.toLowerCase() === rawColumn.toLowerCase());
+  if (byId) {
+    frontmatter['column'] = byId.id;
+    if (columnKey !== 'column') {
+      fixes.push('renamed columnId to column');
+    }
+  } else if (rawColumn !== '' && byTitle) {
+    frontmatter['column'] = byTitle.id;
+    fixes.push(`mapped column "${rawColumn}" to its id`);
+  } else {
+    const fallback = context.columns.find((column) => column.role === 'backlog') ?? context.columns[0];
+    if (!fallback) {
+      return { ok: false, reason: 'the board has no columns to place the card in' };
+    }
+    frontmatter['column'] = fallback.id;
+    fixes.push(rawColumn === '' ? `placed in ${fallback.title}` : `unknown column "${rawColumn}"; placed in ${fallback.title}`);
+  }
+
+  if (!isFiniteNumberText(frontmatter['position'])) {
+    frontmatter['position'] = String(context.now);
+    fixes.push('placed at the end of its column');
+  }
+
+  if (!isFiniteNumberText(frontmatter['createdAt'])) {
+    const parsedDate = frontmatter['createdAt'] === undefined ? NaN : Date.parse(parseScalarSafe(frontmatter['createdAt']));
+    frontmatter['createdAt'] = String(Number.isFinite(parsedDate) ? parsedDate : context.now);
+    fixes.push(Number.isFinite(parsedDate) ? 'converted createdAt to epoch ms' : 'set createdAt to now');
+  }
+
+  if (frontmatter['updatedAt'] !== undefined && !isFiniteNumberText(frontmatter['updatedAt'])) {
+    delete frontmatter['updatedAt'];
+    fixes.push('dropped an invalid updatedAt');
+  }
+  if (frontmatter['assignee'] !== undefined && !parsesWithout(() => optionalAssignee(frontmatter, 'assignee'))) {
+    delete frontmatter['assignee'];
+    fixes.push(`dropped an unrecognized assignee`);
+  }
+  if (frontmatter['dependsOn'] !== undefined && !parsesWithout(() => optionalStringArray(frontmatter, 'dependsOn'))) {
+    delete frontmatter['dependsOn'];
+    fixes.push('dropped an unparseable dependsOn');
+  }
+
+  const rebuilt = ['---', ...Object.entries(frontmatter).map(([key, value]) => `${key}: ${value}`), '---', body].join('\n');
+  try {
+    return { ok: true, text: serializeCard(parseCard(rebuilt)), fixes };
+  } catch (error) {
+    return { ok: false, reason: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+/**
+ * {@link parseFrontmatter}, but a line with no `:` is skipped instead of
+ * rejecting the whole block - repair keeps every key it can read.
+ */
+function parseLenientFrontmatter(text: string): Record<string, string> {
+  const kept: string[] = [];
+  let inDependsOnList = false;
+  for (const line of normalizeNewlines(text).split('\n')) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith('-')) {
+      // Only `dependsOn` has a block-list form; items under any other key
+      // (an agent's `tags:` list, say) are dropped with that key.
+      if (inDependsOnList && trimmed.slice(1).trim() !== '') {
+        kept.push(line);
+      }
+      continue;
+    }
+    if (!trimmed.includes(':')) {
+      continue;
+    }
+    inDependsOnList = /^dependsOn\s*:\s*$/.test(trimmed);
+    kept.push(line);
+  }
+  return parseFrontmatter(kept.join('\n'));
+}
+
+function parseScalarSafe(value: string | undefined): string {
+  if (value === undefined) {
+    return '';
+  }
+  try {
+    return parseScalar(value);
+  } catch {
+    return value.trim();
+  }
+}
+
+function isFiniteNumberText(value: string | undefined): boolean {
+  return value !== undefined && value.trim() !== '' && Number.isFinite(Number(value));
+}
+
+function parsesWithout(read: () => unknown): boolean {
+  try {
+    read();
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function serializeColumns(document: ColumnsDocument): string {
@@ -280,10 +432,10 @@ function splitSections(body: string): Record<string, string> {
     // Only the three contract headings delimit card sections. Other level-two
     // Markdown headings belong to the editable section content and must survive
     // a parse/serialize cycle (especially inside Activity).
-    const headingMatch = line.match(/^##\s+(Description|Acceptance criteria|Activity)\s*$/);
-    if (headingMatch) {
+    const heading = matchSectionHeading(line);
+    if (heading !== undefined) {
       flush();
-      currentHeading = headingMatch[1];
+      currentHeading = heading;
       currentLines = [];
       continue;
     }
@@ -293,6 +445,40 @@ function splitSections(body: string): Record<string, string> {
 
   flush();
   return sections;
+}
+
+/**
+ * Map a body line to its contract section, or `undefined` when it is ordinary
+ * content. Matching ignores case and also accepts `Activity log`, because
+ * agents that author cards from memory routinely title-case the headings
+ * (`## Acceptance Criteria`); a strict match silently folded every later
+ * section into Description. The next write emits the canonical headings.
+ */
+function matchSectionHeading(line: string): 'Description' | 'Acceptance criteria' | 'Activity' | undefined {
+  const match = line.match(/^##\s+(.+?)\s*$/);
+  if (!match?.[1]) {
+    return undefined;
+  }
+  switch (match[1].toLowerCase().replace(/\s+/g, ' ')) {
+    case 'description':
+      return 'Description';
+    case 'acceptance criteria':
+      return 'Acceptance criteria';
+    case 'activity':
+    case 'activity log':
+      return 'Activity';
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * The frontmatter key holding the card's column. `column` is canonical; an
+ * agent-authored `columnId` (the in-memory field name) is accepted when
+ * `column` is absent, and the next write migrates it to `column`.
+ */
+function readColumnKey(frontmatter: Record<string, string>): string {
+  return frontmatter['column'] === undefined && frontmatter['columnId'] !== undefined ? 'columnId' : 'column';
 }
 
 function serializeSection(content: string | undefined): string[] {
@@ -352,6 +538,13 @@ function optionalAssignee(frontmatter: Record<string, string>, key: string): Ass
   const value = frontmatter[key];
   if (value === undefined) {
     return undefined;
+  }
+
+  // A bare `AI` / `human` (any case) is the agent-authored shorthand for the
+  // object form; read it as that kind with no name.
+  const bareKind = parseScalar(value).toLowerCase();
+  if (bareKind === 'ai' || bareKind === 'human') {
+    return { kind: bareKind };
   }
 
   const match = value.match(/^\{\s*kind:\s*([^,}]+)(?:,\s*name:\s*(.+))?\s*\}$/);
