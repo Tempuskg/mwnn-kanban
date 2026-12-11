@@ -855,7 +855,7 @@ suite('board store', () => {
     );
   });
 
-  test('writes the board readme on the first mutation of an existing board that predates it', async () => {
+  test('creates a missing board readme when opening an existing board that predates it', async () => {
     const columnsDocument: ColumnsDocument = {
       version: BOARD_FILE_VERSION,
       columns: [{ id: 'col-ready', title: 'Ready', role: 'ready', wipLimit: null, reverseWip: 3 }],
@@ -865,12 +865,80 @@ suite('board store', () => {
       '.mwnn/columns.json': serializeColumns(columnsDocument),
     });
 
-    const store = await createBoardStore(createDeps({ fileSystem }));
+    await createBoardStore(createDeps({ fileSystem }));
 
-    assert.equal(fileSystem.snapshot().has('.mwnn/README.md'), false);
-    await store.addCard('col-ready', 'Task');
+    const readme = fileSystem.snapshot().get('.mwnn/README.md') ?? '';
+    assert.match(readme, /cards\/<card-id>\.md/);
+    assert.match(readme, /`scheduledFor`/);
+  });
 
-    assert.match(fileSystem.snapshot().get('.mwnn/README.md') ?? '', /cards\/<card-id>\.md/);
+  test('rewrites an outdated board readme on load and does not rewrite it on a subsequent load', async () => {
+    const columnsDocument: ColumnsDocument = {
+      version: BOARD_FILE_VERSION,
+      columns: [{ id: 'col-ready', title: 'Ready', role: 'ready', wipLimit: null, reverseWip: 3 }],
+    };
+
+    const baseFileSystem = createFakeFileSystem({
+      '.mwnn/columns.json': serializeColumns(columnsDocument),
+      '.mwnn/README.md': '# MWNN Kanban board files\n\nOutdated contract without scheduledFor.\n',
+    });
+
+    const readmeWrites: string[] = [];
+    const fileSystem: FileSystemLike & { snapshot(): Map<string, string> } = {
+      ...baseFileSystem,
+      async writeFile(targetPath: string, content: string): Promise<void> {
+        if (targetPath === '.mwnn/README.md') {
+          readmeWrites.push(content);
+        }
+        await baseFileSystem.writeFile(targetPath, content);
+      },
+    };
+
+    await createBoardStore(createDeps({ fileSystem }));
+
+    assert.equal(readmeWrites.length, 1);
+    assert.match(fileSystem.snapshot().get('.mwnn/README.md') ?? '', /`scheduledFor`/);
+
+    await createBoardStore(createDeps({ fileSystem }));
+
+    assert.equal(readmeWrites.length, 1);
+  });
+
+  test('leaves a matching board readme untouched on load, including CRLF-only differences', async () => {
+    const columnsDocument: ColumnsDocument = {
+      version: BOARD_FILE_VERSION,
+      columns: [{ id: 'col-ready', title: 'Ready', role: 'ready', wipLimit: null, reverseWip: 3 }],
+    };
+
+    const seedFs = createFakeFileSystem({
+      '.mwnn/columns.json': serializeColumns(columnsDocument),
+    });
+    await createBoardStore(createDeps({ fileSystem: seedFs }));
+    const currentReadme = seedFs.snapshot().get('.mwnn/README.md');
+    assert.ok(currentReadme !== undefined && currentReadme.includes('\n'));
+
+    for (const existingContent of [currentReadme, currentReadme.replace(/\n/g, '\r\n')]) {
+      const baseFileSystem = createFakeFileSystem({
+        '.mwnn/columns.json': serializeColumns(columnsDocument),
+        '.mwnn/README.md': existingContent,
+      });
+
+      let readmeWriteCount = 0;
+      const fileSystem: FileSystemLike = {
+        ...baseFileSystem,
+        async writeFile(targetPath: string, content: string): Promise<void> {
+          if (targetPath === '.mwnn/README.md') {
+            readmeWriteCount += 1;
+          }
+          await baseFileSystem.writeFile(targetPath, content);
+        },
+      };
+
+      await createBoardStore(createDeps({ fileSystem }));
+
+      assert.equal(readmeWriteCount, 0);
+      assert.equal(baseFileSystem.snapshot().get('.mwnn/README.md'), existingContent);
+    }
   });
 
   test('does not notify for a reload without a board change', async () => {

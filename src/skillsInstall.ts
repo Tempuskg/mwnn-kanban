@@ -3,8 +3,16 @@ import {
   planSkillInstallation,
   planUserSkillInstallation,
   referencePathsForEnv,
+  refreshManagedBlock,
+  renderAgentsSection,
+  renderClaudeSkill,
+  renderCopilotInstruction,
+  renderCopilotSkill,
+  renderCursorRule,
+  skillFilePath,
   userCodexAgentsPath,
   userReferencePathsForEnv,
+  userSkillFilePath,
   type AiEnvironment,
   type SkillsInstallLocation,
   type SkillSource,
@@ -172,5 +180,139 @@ export async function tryInstallImportPlanSkills(
       skippedEnvs: [],
       warning: `Could not install the MWNN skills into ${where}: ${message}. Continuing — the prompt is self-contained.`,
     };
+  }
+}
+
+export interface RefreshInstalledSkillsOptions {
+  readonly skills: readonly SkillSource[];
+  readonly workspaceFs: Pick<FileSystemLike, 'exists' | 'readFile' | 'writeFile'>;
+  readonly userFolders: UserSkillFolders;
+  readonly userFs: UserFileIo;
+  readonly log?: (message: string) => void;
+}
+
+const WORKSPACE_SKILL_ENVS: readonly Exclude<AiEnvironment, 'codex'>[] = ['copilot', 'claude-code', 'cursor'];
+const USER_SKILL_ENVS: readonly ('copilot' | 'claude-code')[] = ['copilot', 'claude-code'];
+
+function hasSameNormalizedContent(a: string, b: string): boolean {
+  return a.replace(/\r\n?/g, '\n') === b.replace(/\r\n?/g, '\n');
+}
+
+function renderWorkspaceSkill(env: Exclude<AiEnvironment, 'codex'>, skill: SkillSource): string {
+  switch (env) {
+    case 'copilot':
+      return renderCopilotInstruction(skill);
+    case 'claude-code':
+      return renderClaudeSkill(skill);
+    case 'cursor':
+      return renderCursorRule(skill);
+  }
+}
+
+/**
+ * Refresh every already-installed MWNN skill copy (workspace and user-level)
+ * whose content differs from the current bundled render. Never creates a file,
+ * folder, or managed block that does not already exist, and skips copies that
+ * match modulo CRLF/LF line endings. Per-file read/write errors are logged and
+ * do not abort the rest of the refresh.
+ */
+export async function refreshInstalledSkills(options: RefreshInstalledSkillsOptions): Promise<string[]> {
+  const { skills, workspaceFs, userFolders, userFs } = options;
+  const log = options.log ?? ((message: string) => console.warn(message));
+  const refreshed: string[] = [];
+  const agentsSection = renderAgentsSection(skills);
+
+  const runTarget = async (targetPath: string, action: () => Promise<boolean>): Promise<void> => {
+    try {
+      if (await action()) {
+        refreshed.push(targetPath);
+      }
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      log(`MWNN Kanban: failed to refresh skill copy at ${targetPath}: ${message}`);
+    }
+  };
+
+  for (const env of WORKSPACE_SKILL_ENVS) {
+    for (const skill of skills) {
+      const targetPath = skillFilePath(env, skill.slug);
+      const expected = renderWorkspaceSkill(env, skill);
+      await runTarget(targetPath, async () => {
+        if (!(await workspaceFs.exists(targetPath))) {
+          return false;
+        }
+        const current = await workspaceFs.readFile(targetPath);
+        if (hasSameNormalizedContent(current, expected)) {
+          return false;
+        }
+        await workspaceFs.writeFile(targetPath, expected);
+        return true;
+      });
+    }
+  }
+
+  await runTarget('AGENTS.md', async () => {
+    if (!(await workspaceFs.exists('AGENTS.md'))) {
+      return false;
+    }
+    const current = await workspaceFs.readFile('AGENTS.md');
+    const updated = refreshManagedBlock(current, agentsSection);
+    if (updated === undefined || hasSameNormalizedContent(current, updated)) {
+      return false;
+    }
+    await workspaceFs.writeFile('AGENTS.md', updated);
+    return true;
+  });
+
+  for (const env of USER_SKILL_ENVS) {
+    for (const skill of skills) {
+      const targetPath = userSkillFilePath(env, skill.slug, userFolders);
+      if (!targetPath) {
+        continue;
+      }
+      const expected = env === 'copilot' ? renderCopilotSkill(skill) : renderClaudeSkill(skill);
+      await runTarget(targetPath, async () => {
+        const current = await userFs.read(targetPath);
+        if (current === undefined || hasSameNormalizedContent(current, expected)) {
+          return false;
+        }
+        await userFs.write(targetPath, expected);
+        return true;
+      });
+    }
+  }
+
+  const codexAgentsPath = userCodexAgentsPath(userFolders);
+  await runTarget(codexAgentsPath, async () => {
+    const current = await userFs.read(codexAgentsPath);
+    if (current === undefined) {
+      return false;
+    }
+    const updated = refreshManagedBlock(current, agentsSection);
+    if (updated === undefined || hasSameNormalizedContent(current, updated)) {
+      return false;
+    }
+    await userFs.write(codexAgentsPath, updated);
+    return true;
+  });
+
+  return refreshed;
+}
+
+/**
+ * Best-effort refresh of already-installed MWNN skill copies on activation.
+ * Never throws; logs any load, read, or write failure.
+ */
+export async function tryRefreshInstalledSkills(
+  options: Omit<RefreshInstalledSkillsOptions, 'skills'> & { readonly loadSkills: () => Promise<readonly SkillSource[]> },
+): Promise<string[]> {
+  const log = options.log ?? ((message: string) => console.warn(message));
+  try {
+    const { loadSkills, ...rest } = options;
+    return await refreshInstalledSkills({ ...rest, skills: await loadSkills(), log });
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : String(error);
+    log(`MWNN Kanban: failed to refresh installed skills: ${message}`);
+    return [];
   }
 }

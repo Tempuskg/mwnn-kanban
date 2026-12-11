@@ -18,7 +18,6 @@ import {
 } from './agentCliModels';
 import { runBoardAction } from './boardActionFailure';
 import { canMoveCardToColumn, describeBlockedMove } from './utils';
-import { autoStartAiCardFromReady } from './boardLoop';
 import {
   isWebviewToHostMessage,
   sanitizeCardBadges,
@@ -443,9 +442,6 @@ export class BoardPanel {
         break;
       case 'setAssignee':
         await this.deps.store.setAssignee(message.cardId, message.assignee);
-        if (message.assignee?.kind === 'ai') {
-          await autoStartAiCardFromReady(this.deps.store, message.cardId);
-        }
         break;
       case 'setDependencies':
         await this.deps.store.setDependencies(message.cardId, message.dependsOn);

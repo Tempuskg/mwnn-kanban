@@ -5,6 +5,16 @@ All notable changes to MWNN Kanban are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.0.26] - 2026-12-11
+
+### Changed
+- Assigning a card to AI no longer moves it out of Ready; the AI loop or Run with AI moves it into In Progress when work starts.
+- Broadened the bundled MWNN Card Authoring skill description so agents match requests to set or clear `scheduledFor` (clarifying it is a card's not-before hold, not a scheduled agent run), `dependsOn`, `assignee`, per-CLI run settings (`preferredModel.<provider>`, `thinkingLevel.<provider>`), and moving cards between columns.
+
+### Fixed
+- Activating the extension now refreshes already-installed MWNN skill copies (workspace `.claude/skills/<slug>/SKILL.md`, `.github/instructions/<slug>.instructions.md`, `.cursor/rules/<slug>.mdc`, workspace `AGENTS.md` managed block, and user-level `~/.claude/skills/<slug>/SKILL.md`, `~/.copilot/skills/<slug>/SKILL.md`, `~/.codex/AGENTS.md` managed block) when they are out of date, without creating new files or blocks or rewriting unchanged copies.
+- Opening a file-backed board now refreshes an outdated `<boardFolder>/README.md` (and creates one if missing) without rewriting copies that already match (including CRLF vs LF differences).
+
 ## [1.0.25] - 2026-12-09
 
 ### Added

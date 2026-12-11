@@ -1,6 +1,6 @@
 ---
 name: mwnn-card-authoring
-description: "Use when creating or editing MWNN Kanban board cards directly on disk as .mwnn/cards/<id>.md files (e.g. importing a plan, or any AI card generation). Covers the exact card-file frontmatter and section contract, id/position rules, and column mapping."
+description: "Use when creating or editing MWNN Kanban board cards directly on disk as .mwnn/cards/<id>.md files (e.g. importing a plan or any AI card generation), moving cards between columns, or setting or clearing card fields such as scheduledFor start times (a card's not-before hold, not a scheduled agent run), dependsOn, assignee, and per-CLI run settings (preferredModel.<provider>, thinkingLevel.<provider>). Covers the exact card-file frontmatter and section contract, id/position rules, and column mapping."
 ---
 
 # MWNN Card Authoring

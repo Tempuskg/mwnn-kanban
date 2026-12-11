@@ -311,6 +311,14 @@ suite('bundled skill scheduling guidance', () => {
     fs.readFileSync('media/skills/mwnn-plan-import.md', 'utf8'),
   );
 
+  test('card authoring description covers scheduling, dependencies, moving cards, and length limit', () => {
+    const { description } = authoring;
+    assert.match(description, /\bscheduledFor\b/);
+    assert.match(description, /\bdependsOn\b/);
+    assert.match(description, /moving cards/i);
+    assert.ok(description.length <= 1024, `expected description length <= 1024, got ${description.length}`);
+  });
+
   test('card authoring teaches scheduledFor format, judgment, and effects', () => {
     const body = authoring.body;
     assert.match(body, /### Scheduling a card/);

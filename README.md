@@ -1,6 +1,6 @@
 # MWNN Kanban
 
-[![VS Marketplace v1.0.25](https://img.shields.io/badge/VS%20Marketplace-v1.0.25-007ACC)](https://marketplace.visualstudio.com/items?itemName=darrenjmcleod.mwnn-kanban)
+[![VS Marketplace v1.0.26](https://img.shields.io/badge/VS%20Marketplace-v1.0.26-007ACC)](https://marketplace.visualstudio.com/items?itemName=darrenjmcleod.mwnn-kanban)
 [![Open VSX](https://img.shields.io/open-vsx/v/darrenjmcleod/mwnn-kanban?label=Open%20VSX)](https://open-vsx.org/extension/darrenjmcleod/mwnn-kanban)
 
 **A Kanban board that lives in your repo as Markdown files, built for work shared between you and your AI agents.**
@@ -188,6 +188,13 @@ The board requires an open workspace folder. On first run, the extension creates
 - `.mwnn/README.md` for a local description of the board contract.
 
 The extension watches `.mwnn/**` and reloads the board after external edits, which makes the filesystem contract usable for humans and coding agents alike.
+
+### Repairing unreadable card files
+
+When a card file in `.mwnn/cards/` cannot be parsed, the warning notification offers **Repair** and **Open File**.
+
+- **What Repair fixes:** rewrites the file into the canonical card shape while preserving body text — fills a missing `id` from the filename, adds a placeholder `title` if missing, renames `columnId` to `column`, maps a column given by title to its column `id`, places a missing or unknown column into the Backlog (or first) column, places a missing or non-numeric `position` at the end of its column, converts an ISO `createdAt` date (or sets a missing `createdAt` to now), and drops unparseable optional `updatedAt`, `assignee`, or `dependsOn` values.
+- **What Repair does not fix:** a file with no `---` frontmatter block at all is left alone, and a file cannot be placed if the board has no columns. Unrecoverable files are left untouched and reported with the reason so you can fix them by hand via **Open File**.
 
 ## AI Collaboration
 

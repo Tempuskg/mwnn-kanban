@@ -54,26 +54,34 @@
     };
   }
 
+  const ICON_FIELD_EXPAND =
+    'M9 2h5v5h-1.5V4.56l-3.22 3.22-1.06-1.06L11.44 3.5H9V2zM7 14H2V9h1.5v2.44l3.22-3.22 1.06 1.06L4.56 12.5H7V14z';
+  const ICON_FIELD_COLLAPSE =
+    'M14 3.06L10.56 6.5H13V8H8V3h1.5v2.44L12.94 2 14 3.06zM2 12.94L5.44 9.5H3V8h5v5H6.5v-2.44L3.06 14 2 12.94z';
+
   /**
-   * Visible labels for the shared expand/collapse control on every card-editor
-   * textarea. Keyboard users get Escape to collapse and Ctrl/Cmd+Shift+E to
-   * toggle while the field is focused; the button itself is also focusable.
+   * Icon, tooltip, and accessible labels for the shared expand/collapse control
+   * on every card-editor textarea. Keyboard users get Escape to collapse and
+   * Ctrl/Cmd+Shift+E to toggle while the field is focused; the button itself is
+   * also focusable.
    * @param {boolean} expanded
-   * @returns {{ buttonText: string, ariaLabel: string, title: string, ariaExpanded: 'true' | 'false' }}
+   * @returns {{ icon: 'expand' | 'collapse', iconPath: string, ariaLabel: string, title: string, ariaExpanded: 'true' | 'false' }}
    */
   function cardFieldExpandControl(expanded) {
     if (expanded) {
       return {
-        buttonText: 'Collapse',
+        icon: 'collapse',
+        iconPath: ICON_FIELD_COLLAPSE,
         ariaLabel: 'Collapse field to the normal multi-field edit view',
-        title: 'Collapse field (Esc)',
+        title: 'Collapse (Esc)',
         ariaExpanded: 'true',
       };
     }
     return {
-      buttonText: 'Expand',
+      icon: 'expand',
+      iconPath: ICON_FIELD_EXPAND,
       ariaLabel: 'Expand field to fill the card editor',
-      title: 'Expand field (Ctrl+Shift+E)',
+      title: 'Expand (Ctrl+Shift+E)',
       ariaExpanded: 'false',
     };
   }
@@ -1922,11 +1930,11 @@
     const isExpanded = () => wrapper.classList.contains('card-field--expanded');
 
     const paintExpandChrome = (nextExpanded) => {
-      const labels = cardFieldExpandControl(nextExpanded);
-      expand.textContent = labels.buttonText;
-      expand.setAttribute('aria-label', `${labels.ariaLabel}: ${labelText}`);
-      expand.title = labels.title;
-      expand.setAttribute('aria-expanded', labels.ariaExpanded);
+      const control = cardFieldExpandControl(nextExpanded);
+      expand.replaceChildren(makeIcon(control.iconPath));
+      expand.setAttribute('aria-label', `${control.ariaLabel}: ${labelText}`);
+      expand.title = control.title;
+      expand.setAttribute('aria-expanded', control.ariaExpanded);
       wrapper.classList.toggle('card-field--expanded', nextExpanded);
     };
 

@@ -65,10 +65,9 @@ import type { Assignee, Card, Column } from './types';
 /**
  * One entry in the per-card "Run with AI" provider picker. Chat entries carry
  * the already-resolved handoff target so the existing chat flow is unchanged;
- * CLI entries carry only the provider id and are resolved on selection, so
- * every CLI can be offered and a missing executable is reported only when the
- * user actually picks it. The `orchestrator` provider lets the Usage
- * Orchestrator choose the CLI at dispatch.
+ * CLI entries carry the provider id for locally available executables. The
+ * `orchestrator` provider lets the Usage Orchestrator choose the CLI at
+ * dispatch.
  */
 export type RunWithAiProviderChoice =
   | {
@@ -85,6 +84,43 @@ export type RunWithAiProviderChoice =
       readonly detail: string;
       readonly provider: AgentCliProviderId | 'orchestrator';
     };
+
+export interface ResolveAvailableRunWithAiCliProvidersOptions {
+  readonly configuredPaths?: AgentCliPathOverrides;
+  readonly cwd?: string;
+  readonly resolveTarget?: (
+    provider: AgentCliProviderId,
+    configuredPaths: AgentCliPathOverrides,
+    options: ExecutableDiscoveryOptions,
+  ) => Promise<AgentCliResolution>;
+}
+
+/**
+ * Filter `allowedProviders` down to the executable-owning agent CLIs that
+ * actually resolve on this machine (respecting configured path overrides and
+ * the workspace `cwd`). Because `cursor` and `cursor-other` share the Cursor
+ * Agent CLI executable, resolving executable-owning providers covers both.
+ */
+export async function resolveAvailableRunWithAiCliProviders(
+  allowedProviders: readonly AgentCliExecutableProviderId[],
+  options: ResolveAvailableRunWithAiCliProvidersOptions = {},
+): Promise<readonly AgentCliExecutableProviderId[]> {
+  if (allowedProviders.length === 0) {
+    return [];
+  }
+  const configuredPaths = options.configuredPaths ?? {};
+  const resolveTarget = options.resolveTarget ?? resolveAgentCliTarget;
+  const discoveryOptions: ExecutableDiscoveryOptions = {
+    ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
+    allowedProviders,
+  };
+  const resolutions = await Promise.all(
+    allowedProviders.map((provider) =>
+      resolveTarget(provider, configuredPaths, discoveryOptions),
+    ),
+  );
+  return allowedProviders.filter((_provider, index) => resolutions[index]?.available === true);
+}
 
 export function listRunWithAiProviderChoices(
   chatTargets: readonly ChatHandoffTarget[],

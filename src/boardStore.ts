@@ -383,6 +383,8 @@ async function loadOrInitializeState(
     const loaded = await readBoardSnapshot(deps, { fallback: new Map(), unreadable });
     if (loaded.recoveredColumnIds && unreadable.length === 0) {
       await writeBoardState(deps, loaded.state);
+    } else {
+      await ensureBoardReadme(deps);
     }
     return loaded.state;
   }
@@ -688,14 +690,23 @@ function parseGeneratedColumnId(id: string): GeneratedColumnId | undefined {
   return { batch, ordinal };
 }
 
+function normalizeLineEndings(text: string): string {
+  return text.replace(/\r\n/g, '\n');
+}
+
 async function ensureBoardReadme(deps: BoardStoreDeps): Promise<void> {
   const readmePath = boardPath(deps.boardFolder, BOARD_README_FILE);
+  const expected = buildBoardReadme();
   if (await deps.fileSystem.exists(readmePath)) {
-    return;
+    const existing = await deps.fileSystem.readFile(readmePath);
+    if (normalizeLineEndings(existing) === normalizeLineEndings(expected)) {
+      return;
+    }
+  } else {
+    await deps.fileSystem.createDirectory(boardPath(deps.boardFolder));
   }
 
-  await deps.fileSystem.createDirectory(boardPath(deps.boardFolder));
-  await deps.fileSystem.writeFile(readmePath, buildBoardReadme());
+  await deps.fileSystem.writeFile(readmePath, expected);
 }
 
 interface PositionEntry {
@@ -1027,6 +1038,8 @@ function buildBoardReadme(): string {
     '- `thinkingLevel.<provider>` (optional) — free-form name of the thinking level (reasoning effort) this card should be run at **on that agent CLI**, spelled the way that CLI spells it, e.g. `thinkingLevel.claude-code: high`. One key per provider, using the same four provider ids; an unknown provider key or a blank value is ignored. A second axis of the same selection and fully independent of the model — how hard the agent thinks, not which model runs — and scoped per provider for the same reason the model is. When a provider has no key, the rule for the AI loop stage being run (`mwnn-kanban.agentCliStageThinkingLevels`) is used, else the workspace default for that CLI (`mwnn-kanban.agentCliThinkingLevels`), else the default effort that CLI runs at. Codex CLI uses its `model_reasoning_effort` config override; Copilot CLI and Claude Code CLI accept `--effort <level>`. Cursor Agent CLI does not accept an effort argument, so its level is recorded on the card as not applied and the run proceeds at its default effort. Omit a key entirely rather than writing an empty value.',
     '',
     'Frontmatter values are bare YAML-ish scalars: JSON-quote any value that is empty, starts or ends with whitespace, or contains `:` `{` `}` `[` `]` `"` or `#` — for example `preferredModel.copilot: "openai/gpt-5: preview"`.',
+    '',
+    'If a card file becomes unreadable, the extension\'s warning offers **Repair** (to rewrite recoverable frontmatter issues into the canonical `column:` / `## Description` / `## Acceptance criteria` / `## Activity` shape while leaving files without `---` frontmatter untouched) and **Open File**.',
     '',
     'The extension watches this folder and reloads the board after external edits.',
     '',

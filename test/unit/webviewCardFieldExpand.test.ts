@@ -4,7 +4,8 @@ import * as path from 'node:path';
 import { suite, test } from 'node:test';
 
 interface ExpandControl {
-  readonly buttonText: string;
+  readonly icon: 'expand' | 'collapse';
+  readonly iconPath: string;
   readonly ariaLabel: string;
   readonly title: string;
   readonly ariaExpanded: 'true' | 'false';
@@ -24,18 +25,23 @@ interface BoardWebviewTestExports {
 const { cardFieldExpandControl, isCardFieldExpandShortcut } = require('../../../media/board.js') as BoardWebviewTestExports;
 
 suite('card editor textarea expand control', () => {
-  test('exposes distinct expand and collapse chrome for the shared button', () => {
+  test('exposes distinct expand and collapse icons, tooltips, and accessibility metadata', () => {
     const collapsed = cardFieldExpandControl(false);
     const expanded = cardFieldExpandControl(true);
 
-    assert.equal(collapsed.buttonText, 'Expand');
+    assert.equal(collapsed.icon, 'expand');
+    assert.ok(collapsed.iconPath.length > 0);
     assert.equal(collapsed.ariaExpanded, 'false');
     assert.match(collapsed.ariaLabel, /Expand field/i);
+    assert.match(collapsed.title, /^Expand\b/);
     assert.match(collapsed.title, /Ctrl\+Shift\+E/);
 
-    assert.equal(expanded.buttonText, 'Collapse');
+    assert.equal(expanded.icon, 'collapse');
+    assert.ok(expanded.iconPath.length > 0);
+    assert.notEqual(collapsed.iconPath, expanded.iconPath);
     assert.equal(expanded.ariaExpanded, 'true');
     assert.match(expanded.ariaLabel, /Collapse field/i);
+    assert.match(expanded.title, /^Collapse\b/);
     assert.match(expanded.title, /Esc/);
   });
 
@@ -64,6 +70,8 @@ suite('card editor textarea expand control', () => {
 
     assert.match(boardJs, /function renderTextArea\(/);
     assert.match(boardJs, /className = 'card-field-expand'/);
+    assert.match(boardJs, /expand\.replaceChildren\(makeIcon\(control\.iconPath\)\)/);
+    assert.match(boardJs, /svg\.setAttribute\('aria-hidden', 'true'\)/);
     assert.match(boardJs, /card-field--expanded/);
     assert.match(boardJs, /card-modal--field-expanded/);
     assert.match(boardJs, /isCardFieldExpandShortcut/);
@@ -75,6 +83,9 @@ suite('card editor textarea expand control', () => {
     assert.ok(renderCalls.length >= 5, `expected renderTextArea definition plus at least 4 call sites, got ${renderCalls.length}`);
 
     assert.match(css, /\.card-field-expand\b/);
+    assert.match(css, /\.card-field-expand\s+svg\b/);
+    assert.match(css, /\.card-field-expand:hover\b/);
+    assert.match(css, /\.card-field-expand:focus-visible\b/);
     assert.match(css, /\.card-modal--field-expanded\b/);
     assert.match(css, /\.card-field--expanded\b/);
   });

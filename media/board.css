@@ -993,15 +993,25 @@ body {
 
 .card-field-expand {
   flex: 0 0 auto;
-  padding: 2px 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
   border: 1px solid var(--vscode-button-border, var(--vscode-input-border, transparent));
   border-radius: 4px;
   background: var(--vscode-button-secondaryBackground, transparent);
   color: var(--vscode-button-secondaryForeground, var(--vscode-foreground));
   cursor: pointer;
   font: inherit;
-  font-size: 0.8rem;
-  line-height: 1.4;
+  line-height: 1;
+}
+
+.card-field-expand svg {
+  width: 14px;
+  height: 14px;
+  display: block;
 }
 
 .card-field-expand:hover {
@@ -1010,7 +1020,8 @@ body {
 
 .card-field-expand:focus-visible {
   border-color: var(--vscode-focusBorder);
-  outline: none;
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: 1px;
 }
 
 .card-field-help {

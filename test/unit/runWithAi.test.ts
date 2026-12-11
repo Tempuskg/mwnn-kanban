@@ -20,6 +20,7 @@ import {
 import {
   describeAgentCliRunOutcome,
   listRunWithAiProviderChoices,
+  resolveAvailableRunWithAiCliProviders,
   runCardWithAgentCli,
   type RunCardWithAgentCliDeps,
   type RunCardWithAgentCliRequest,
@@ -274,6 +275,82 @@ suite('Run with AI provider selection', () => {
     const choices = listRunWithAiProviderChoices([], undefined, true);
     assert.equal(choices.length, AGENT_CLI_PROVIDER_IDS.length + 1);
     assert.ok(choices.every((choice) => choice.kind === 'cli'));
+  });
+
+  test('resolveAvailableRunWithAiCliProviders filters to installed CLIs using configuredPaths and cwd', async () => {
+    const observedCwds: Array<string | undefined> = [];
+    const configuredPath = 'C:\\Custom\\codex.exe';
+    const available = await resolveAvailableRunWithAiCliProviders(
+      ['copilot', 'codex', 'claude-code', 'cursor'],
+      {
+        configuredPaths: { codex: `"${configuredPath}"` },
+        cwd: 'E:\\workspace',
+        resolveTarget: (provider, configuredPaths, options) => {
+          observedCwds.push(options.cwd);
+          return fakeResolver([configuredPath, 'C:\\Tools\\claude.EXE'])(
+            provider,
+            configuredPaths,
+            options,
+          );
+        },
+      },
+    );
+
+    assert.deepEqual(available, ['codex', 'claude-code']);
+    assert.deepEqual(observedCwds, ['E:\\workspace', 'E:\\workspace', 'E:\\workspace', 'E:\\workspace']);
+
+    const choices = listRunWithAiProviderChoices(CHAT_TARGETS, available, true);
+    assert.deepEqual(
+      choices.filter((choice) => choice.kind === 'cli').map((choice) => choice.provider),
+      ['codex', 'claude-code', 'orchestrator'],
+    );
+    assert.deepEqual(
+      choices.filter((choice) => choice.kind === 'chat').map((choice) => choice.target),
+      [...CHAT_TARGETS],
+    );
+  });
+
+  test('includes both cursor and cursor-other when Cursor Agent CLI is available, and omits both when unavailable', async () => {
+    const withCursor = await resolveAvailableRunWithAiCliProviders(
+      ['copilot', 'cursor'],
+      { resolveTarget: fakeResolver(['C:\\Tools\\cursor-agent.EXE']) },
+    );
+    assert.deepEqual(withCursor, ['cursor']);
+    assert.deepEqual(
+      listRunWithAiProviderChoices([], withCursor, true)
+        .filter((choice) => choice.kind === 'cli')
+        .map((choice) => choice.provider),
+      ['cursor', 'cursor-other', 'orchestrator'],
+    );
+
+    const withoutCursor = await resolveAvailableRunWithAiCliProviders(
+      ['copilot', 'cursor'],
+      { resolveTarget: fakeResolver(['C:\\Tools\\copilot.EXE']) },
+    );
+    assert.deepEqual(withoutCursor, ['copilot']);
+    assert.deepEqual(
+      listRunWithAiProviderChoices([], withoutCursor, true)
+        .filter((choice) => choice.kind === 'cli')
+        .map((choice) => choice.provider),
+      ['copilot', 'orchestrator'],
+    );
+  });
+
+  test('omits the Usage Orchestrator when no allowed local CLI is installed/available', async () => {
+    const available = await resolveAvailableRunWithAiCliProviders(
+      ['copilot', 'codex', 'claude-code', 'cursor'],
+      { resolveTarget: fakeResolver([]) },
+    );
+    assert.deepEqual(available, []);
+
+    const withChat = listRunWithAiProviderChoices(CHAT_TARGETS, available, true);
+    assert.deepEqual(
+      withChat.map((choice) => choice.kind),
+      ['chat', 'chat'],
+    );
+
+    const withoutChat = listRunWithAiProviderChoices([], available, true);
+    assert.deepEqual(withoutChat, []);
   });
 });
 

@@ -141,6 +141,7 @@ import {
 } from './chatHandoff';
 import {
   listRunWithAiProviderChoices,
+  resolveAvailableRunWithAiCliProviders,
   runCardWithAgentCli,
   type RunCardWithAgentCliDeps,
   type RunWithAiProviderChoice,
@@ -204,7 +205,12 @@ import {
   type SkillSource,
   type UserSkillFolders,
 } from './skills';
-import { importPlanSkillReferencePaths, tryInstallImportPlanSkills, type UserFileIo } from './skillsInstall';
+import {
+  importPlanSkillReferencePaths,
+  tryInstallImportPlanSkills,
+  tryRefreshInstalledSkills,
+  type UserFileIo,
+} from './skillsInstall';
 import type { BoardState } from './types';
 import { createWorkspaceFileSystem } from './workspaceFileSystem';
 
@@ -552,6 +558,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const boardChangeEmitter = new vscode.EventEmitter<BoardChangeEvent>();
   context.subscriptions.push(boardChangeEmitter);
   const workspaceFs = createWorkspaceFileSystem(workspaceRoot);
+  // Refresh any already-installed MWNN skill copies (workspace and user-level)
+  // in the background so extension updates reach them without Import Plan.
+  void tryRefreshInstalledSkills({
+    loadSkills: () => loadBundledSkills(context.extensionUri),
+    workspaceFs,
+    userFolders: userSkillFolders(),
+    userFs: userSkillFileIo,
+  });
   // Chat definitions waiting for their card to become defined before Jev picks
   // its run settings; drained by the store observer below (see cardRunSettings).
   const jevPendingDefinitions = new JevPendingDefinitions();
@@ -2562,23 +2576,34 @@ async function pickInterviewChatProvider(): Promise<InterviewProviderPick> {
 
 /**
  * Provider picker for the per-card Run with AI action: every installed chat
- * extension plus all four agent CLI providers. Unlike `pickChatProvider`, the
- * picker is always shown because the CLI entries are always offered; a CLI's
- * executable is resolved only after it is selected.
+ * extension plus allowed local agent CLIs whose executables are installed and
+ * resolvable in the workspace.
  */
 async function pickRunWithAiProvider(
   placeHolder = 'Run this card with which AI provider?',
 ): Promise<RunWithAiProviderChoice | undefined> {
-  const { targets } = await discoverChatHandoffTargets();
+  const workspaceFolder = getImplicitWorkspaceFolder();
+  const [
+    { targets },
+    availableCliProviders,
+    orchestratorAvailable,
+  ] = await Promise.all([
+    discoverChatHandoffTargets(),
+    resolveAvailableRunWithAiCliProviders(readAllowedAgentCliProviders(), {
+      configuredPaths: readAgentCliPaths(),
+      ...(workspaceFolder !== undefined ? { cwd: workspaceFolder.uri.fsPath } : {}),
+    }),
+    canUseUsageOrchestrator(workspaceFolder),
+  ]);
   const choices = listRunWithAiProviderChoices(
     targets,
-    readAllowedAgentCliProviders(),
-    await canUseUsageOrchestrator(getImplicitWorkspaceFolder()),
+    availableCliProviders,
+    orchestratorAvailable,
     vscode.env.appName,
   );
   if (choices.length === 0) {
     void vscode.window.showWarningMessage(
-      'No supported AI chat or enabled local CLI was found. Enable a CLI in the Agent CLI Models settings panel or install a supported AI chat extension.',
+      'No supported AI chat extension or installed local agent CLI was found. Install a supported AI chat extension or install/enable a local agent CLI in settings.',
     );
     return undefined;
   }

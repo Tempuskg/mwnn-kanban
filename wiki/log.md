@@ -20,3 +20,7 @@ Pages touched: index.md, log.md, command-ui-surfaces.md
 ## [2026-10-10] update | Command UI Surfaces
 Recorded the My Work view title actions added by card-mv2ik8oc-3 (Open Timesheet icon at `navigation@3`; Correct Last Session, Export Timesheet, Export Review Digest, and Set Allocation Targets in the overflow). Resolved the timesheet title note: `mwnn-kanban-pro.openTimesheet` is renamed from "Correct Timesheet" to "Open Timesheet".
 Pages touched: command-ui-surfaces.md, log.md
+
+## [2026-12-11] create | Board & Card-File Contract
+Documented the canonical `.mwnn/` card-file contract, the tolerated `parseCard` variants (`columnId`, bare `assignee: AI`/`human`, case-insensitive headings and `## Activity Log`), and the Repair action (`repairCardText` / `repairUnreadableCards`) for unreadable card files.
+Pages touched: index.md, log.md, board-contract.md

@@ -285,6 +285,27 @@ export function upsertManagedBlockPreserving(
 }
 
 /**
+ * Refresh an existing delimited managed block in place while keeping every byte
+ * outside the block unchanged. Returns `undefined` when no managed block exists.
+ */
+export function refreshManagedBlock(
+  existing: string,
+  inner: string,
+  marker: string = MANAGED_BLOCK_MARKER,
+): string | undefined {
+  const start = `<!-- ${marker}:start -->`;
+  const end = `<!-- ${marker}:end -->`;
+  const region = findManagedRegion(existing, start, end);
+  if (!region) {
+    return undefined;
+  }
+
+  const eol = existing.includes('\r\n') ? '\r\n' : '\n';
+  const block = [start, inner, end].join('\n').replace(/\r\n?/g, '\n').split('\n').join(eol);
+  return `${existing.slice(0, region.from)}${block}${existing.slice(region.to)}`;
+}
+
+/**
  * Plan every user-level file write needed to install `skills` for `envs`.
  * Mirrors `planSkillInstallation`, but targets the user's home folder: Codex
  * gets a managed block folded into `existingCodexAgentsMd`, and Cursor is

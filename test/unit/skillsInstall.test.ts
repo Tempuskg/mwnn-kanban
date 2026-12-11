@@ -15,7 +15,9 @@ import { buildPlanImportPrompt } from '../../src/aiCards';
 import {
   importPlanSkillReferencePaths,
   installImportPlanSkills,
+  refreshInstalledSkills,
   tryInstallImportPlanSkills,
+  tryRefreshInstalledSkills,
   type UserFileIo,
 } from '../../src/skillsInstall';
 
@@ -314,4 +316,214 @@ suite('Import Plan skill installation scope isolation', () => {
       assert.ok(!prompt.includes(workspace), 'the prompt never points at a workspace fallback install');
     });
   }
+});
+
+suite('Installed skill refresh on activation', () => {
+  let tempRoot: string;
+  let workspace: string;
+  let home: string;
+  let folders: UserSkillFolders;
+  let skills: SkillSource[];
+
+  beforeEach(async () => {
+    tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'mwnn-skills-refresh-'));
+    workspace = path.join(tempRoot, 'workspace');
+    home = path.join(tempRoot, 'home');
+    await fs.mkdir(workspace, { recursive: true });
+    await fs.mkdir(home, { recursive: true });
+    folders = { home };
+    skills = await loadBundled();
+  });
+
+  afterEach(async () => {
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  });
+
+  test('refreshes stale workspace and user-level skill copies for both slugs', async () => {
+    const workspaceTargets = [
+      '.claude/skills/mwnn-card-authoring/SKILL.md',
+      '.claude/skills/mwnn-plan-import/SKILL.md',
+      '.github/instructions/mwnn-card-authoring.instructions.md',
+      '.github/instructions/mwnn-plan-import.instructions.md',
+      '.cursor/rules/mwnn-card-authoring.mdc',
+      '.cursor/rules/mwnn-plan-import.mdc',
+    ];
+    for (const rel of workspaceTargets) {
+      const full = path.join(workspace, ...rel.split('/'));
+      await fs.mkdir(path.dirname(full), { recursive: true });
+      await fs.writeFile(full, 'stale workspace content\n');
+    }
+
+    const userTargets = [
+      path.join(home, '.claude', 'skills', 'mwnn-card-authoring', 'SKILL.md'),
+      path.join(home, '.claude', 'skills', 'mwnn-plan-import', 'SKILL.md'),
+      path.join(home, '.copilot', 'skills', 'mwnn-card-authoring', 'SKILL.md'),
+      path.join(home, '.copilot', 'skills', 'mwnn-plan-import', 'SKILL.md'),
+    ];
+    for (const full of userTargets) {
+      await fs.mkdir(path.dirname(full), { recursive: true });
+      await fs.writeFile(full, 'stale user content\n');
+    }
+
+    const userWritten: string[] = [];
+    const refreshed = await refreshInstalledSkills({
+      skills,
+      workspaceFs: nodeWorkspaceFs(workspace),
+      userFolders: folders,
+      userFs: nodeUserFs(tempRoot, userWritten),
+    });
+
+    assert.deepEqual([...refreshed].sort(), [...workspaceTargets, ...userTargets].sort());
+    assert.deepEqual([...userWritten].sort(), [...userTargets].sort());
+
+    const claudeCard = await fs.readFile(path.join(workspace, '.claude', 'skills', 'mwnn-card-authoring', 'SKILL.md'), 'utf8');
+    assert.ok(claudeCard.includes('scheduledFor'), 'refreshed workspace copy has current bundled content');
+    const userCopilotCard = await fs.readFile(path.join(home, '.copilot', 'skills', 'mwnn-card-authoring', 'SKILL.md'), 'utf8');
+    assert.ok(userCopilotCard.includes('scheduledFor'), 'refreshed user copy has current bundled content');
+  });
+
+  test('leaves matching copies untouched, including CRLF-only differences', async () => {
+    const wsPath = '.claude/skills/mwnn-card-authoring/SKILL.md';
+    const userPath = path.join(home, '.claude', 'skills', 'mwnn-card-authoring', 'SKILL.md');
+    await fs.mkdir(path.dirname(path.join(workspace, ...wsPath.split('/'))), { recursive: true });
+    await fs.mkdir(path.dirname(userPath), { recursive: true });
+    await fs.writeFile(path.join(workspace, ...wsPath.split('/')), 'stale\n');
+    await fs.writeFile(userPath, 'stale\n');
+
+    // First refresh writes the current render.
+    const firstUserWrites: string[] = [];
+    await refreshInstalledSkills({
+      skills,
+      workspaceFs: nodeWorkspaceFs(workspace),
+      userFolders: folders,
+      userFs: nodeUserFs(tempRoot, firstUserWrites),
+    });
+
+    // Convert workspace copy to CRLF to verify CRLF-only difference is not rewritten.
+    const currentWs = await fs.readFile(path.join(workspace, ...wsPath.split('/')), 'utf8');
+    const crlfWs = currentWs.replace(/\n/g, '\r\n');
+    await fs.writeFile(path.join(workspace, ...wsPath.split('/')), crlfWs);
+
+    const wsWrites: string[] = [];
+    const baseWsFs = nodeWorkspaceFs(workspace);
+    const trackingWsFs: FileSystemLike = {
+      ...baseWsFs,
+      writeFile: async (relative, content) => {
+        wsWrites.push(relative);
+        await baseWsFs.writeFile(relative, content);
+      },
+    };
+    const secondUserWrites: string[] = [];
+    const secondRefreshed = await refreshInstalledSkills({
+      skills,
+      workspaceFs: trackingWsFs,
+      userFolders: folders,
+      userFs: nodeUserFs(tempRoot, secondUserWrites),
+    });
+
+    assert.deepEqual(secondRefreshed, []);
+    assert.deepEqual(wsWrites, []);
+    assert.deepEqual(secondUserWrites, []);
+    assert.equal(await fs.readFile(path.join(workspace, ...wsPath.split('/')), 'utf8'), crlfWs);
+  });
+
+  test('never creates missing files, folders, or managed blocks at either scope', async () => {
+    // Workspace AGENTS.md exists, but has no mwnn-kanban:skills managed block.
+    const plainAgents = '# Custom AGENTS\n\nNo managed block here.\n';
+    await fs.writeFile(path.join(workspace, 'AGENTS.md'), plainAgents);
+    await fs.mkdir(path.join(home, '.codex'), { recursive: true });
+    await fs.writeFile(path.join(home, '.codex', 'AGENTS.md'), plainAgents);
+
+    const beforeWs = await snapshot(workspace);
+    const beforeHome = await snapshot(home);
+    const userWritten: string[] = [];
+
+    const refreshed = await refreshInstalledSkills({
+      skills,
+      workspaceFs: nodeWorkspaceFs(workspace),
+      userFolders: folders,
+      userFs: nodeUserFs(tempRoot, userWritten),
+    });
+
+    assert.deepEqual(refreshed, []);
+    assert.deepEqual(userWritten, []);
+    assert.deepEqual(await snapshot(workspace), beforeWs);
+    assert.deepEqual(await snapshot(home), beforeHome);
+  });
+
+  test('refreshes existing managed blocks in workspace AGENTS.md and ~/.codex/AGENTS.md while preserving every byte outside', async () => {
+    const prefix = '# My Repo\r\n\r\nIntro with trailing spaces   \r\n';
+    const suffix = '\r\n## Footer\r\nKeep exact bytes.\r\n';
+    const staleBlock = '<!-- mwnn-kanban:skills:start -->\r\nstale body\r\n<!-- mwnn-kanban:skills:end -->';
+    const original = `${prefix}${staleBlock}${suffix}`;
+
+    await fs.writeFile(path.join(workspace, 'AGENTS.md'), original);
+    const codexAgents = path.join(home, '.codex', 'AGENTS.md');
+    await fs.mkdir(path.dirname(codexAgents), { recursive: true });
+    await fs.writeFile(codexAgents, original);
+
+    const userWritten: string[] = [];
+    const refreshed = await refreshInstalledSkills({
+      skills,
+      workspaceFs: nodeWorkspaceFs(workspace),
+      userFolders: folders,
+      userFs: nodeUserFs(tempRoot, userWritten),
+    });
+
+    assert.deepEqual([...refreshed].sort(), ['AGENTS.md', codexAgents].sort());
+    assert.deepEqual(userWritten, [codexAgents]);
+
+    for (const filePath of [path.join(workspace, 'AGENTS.md'), codexAgents]) {
+      const updated = await fs.readFile(filePath, 'utf8');
+      assert.ok(updated.startsWith(prefix), `prefix preserved in ${filePath}`);
+      assert.ok(updated.endsWith(suffix), `suffix preserved in ${filePath}`);
+      assert.ok(updated.includes('scheduledFor'), `managed block refreshed in ${filePath}`);
+      assert.ok(!updated.includes('stale body'), `stale body replaced in ${filePath}`);
+    }
+
+    // Second run writes nothing.
+    const secondUserWrites: string[] = [];
+    const secondRefreshed = await refreshInstalledSkills({
+      skills,
+      workspaceFs: nodeWorkspaceFs(workspace),
+      userFolders: folders,
+      userFs: nodeUserFs(tempRoot, secondUserWrites),
+    });
+    assert.deepEqual(secondRefreshed, []);
+    assert.deepEqual(secondUserWrites, []);
+  });
+
+  test('logs read or write failures and does not throw', async () => {
+    const wsPath = '.claude/skills/mwnn-card-authoring/SKILL.md';
+    await fs.mkdir(path.dirname(path.join(workspace, ...wsPath.split('/'))), { recursive: true });
+    await fs.writeFile(path.join(workspace, ...wsPath.split('/')), 'stale\n');
+
+    const userPath = path.join(home, '.claude', 'skills', 'mwnn-card-authoring', 'SKILL.md');
+    await fs.mkdir(path.dirname(userPath), { recursive: true });
+    await fs.writeFile(userPath, 'stale\n');
+
+    const baseWsFs = nodeWorkspaceFs(workspace);
+    const failingWsFs: FileSystemLike = {
+      ...baseWsFs,
+      writeFile: async () => {
+        throw new Error('EACCES: read-only workspace');
+      },
+    };
+    const logs: string[] = [];
+    const userWritten: string[] = [];
+
+    const refreshed = await tryRefreshInstalledSkills({
+      loadSkills: async () => skills,
+      workspaceFs: failingWsFs,
+      userFolders: folders,
+      userFs: nodeUserFs(tempRoot, userWritten),
+      log: (message) => logs.push(message),
+    });
+
+    assert.equal(logs.length, 1);
+    assert.ok(logs[0]?.includes('EACCES: read-only workspace'), logs[0]);
+    // User-level copy still refreshed despite workspace write failure.
+    assert.deepEqual(refreshed, [userPath]);
+    assert.deepEqual(userWritten, [userPath]);
+  });
 });
