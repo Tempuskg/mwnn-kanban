@@ -133,10 +133,28 @@ export type CliPaceEligibility =
     };
 
 /**
+ * Share of the current window elapsed for a window that reset after its
+ * reading: the next cycles are assumed to follow back to back with the same
+ * length, so the window now running started at the last boundary before `now`.
+ */
+function elapsedSinceRollover(resetsAtMs: number, lengthMs: number, now: number): number {
+  const cycles = Math.floor((now - resetsAtMs) / lengthMs);
+  const startMs = resetsAtMs + cycles * lengthMs;
+  return clampPercent(((now - startMs) / lengthMs) * 100);
+}
+
+/**
  * A CLI is eligible only when every known-length window it reports is behind.
  * Windows without a length are ignored for the "every" rule; when no
- * known-length window exists, the CLI is pace-unknown. A stale, reset, or
- * otherwise unclassifiable known-length window also makes the CLI ineligible.
+ * known-length window exists, the CLI is pace-unknown. A stale or otherwise
+ * unclassifiable known-length window makes the CLI ineligible.
+ *
+ * Unused allowance always counts as behind, even before the window has
+ * elapsed past the tolerance: an untouched window (0% used) and a window that
+ * reset since its reading (a fresh allowance the reading cannot have touched)
+ * are behind. Otherwise an idle CLI could never become eligible — a rolling
+ * window that starts on first use stays at 0% elapsed while nothing runs — and
+ * a run with every CLI idle would wait forever.
  */
 export function evaluateCliPace(
   windows: readonly UsagePaceWindow[],
@@ -153,16 +171,24 @@ export function evaluateCliPace(
   let worstBehind: { variancePoints: number; elapsedPercent: number } | undefined;
 
   for (const window of known) {
+    const current = classifyUsagePace(window, now);
+    if (current.status === 'reset' && window.lengthMs !== undefined) {
+      // The reading's used figure belongs to a window that has ended; the one
+      // running now has full allowance as far as anything here knows.
+      const elapsedPercent = elapsedSinceRollover(window.resetsAtMs, window.lengthMs, now);
+      if (!worstBehind || -elapsedPercent > worstBehind.variancePoints) {
+        worstBehind = { variancePoints: -elapsedPercent, elapsedPercent };
+      }
+      continue;
+    }
+
     const predicted = predictBehindAtMs(window);
     if (predicted !== undefined) {
       predictedBehindAtMs = predictedBehindAtMs === undefined
         ? predicted
         : Math.max(predictedBehindAtMs, predicted);
     }
-
-    const current = classifyUsagePace(window, now);
     if (current.status === 'reset') {
-      unknownReason ??= 'window reset since last reading';
       continue;
     }
     if (current.status === 'stale') {
@@ -174,7 +200,7 @@ export function evaluateCliPace(
       continue;
     }
     const { pace } = current;
-    if (pace.status === 'behind') {
+    if (pace.status === 'behind' || clampPercent(window.usedPercent) <= 0) {
       if (!worstBehind || pace.variancePoints > worstBehind.variancePoints) {
         worstBehind = {
           variancePoints: pace.variancePoints,

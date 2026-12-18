@@ -306,6 +306,41 @@ suite('board loop planning', () => {
     assert.equal(action?.card.id, backlogId);
   });
 
+  test('a Ready card enters In Progress only when a slot is free to dispatch it', () => {
+    let { state, cardId: first } = boardWithCard(FULL_COLUMNS, 1, 'First', { kind: 'ai' });
+    state = addCard(state, state.columns[1]!.id, 'Second');
+    const second = state.columns[1]!.cards[1]!.id;
+    state = setDescription(state, second, 'Defined');
+    state = setAssignee(state, second, { kind: 'ai' });
+    const inProgress = state.columns[2]!.id;
+    const session = createLoopSession();
+
+    const admit = planLoopAction(state, session);
+    assert.equal(admit?.kind, 'advance');
+    assert.equal(admit?.card.id, first);
+
+    // The admitted card is dispatched before another Ready card is pulled in.
+    state = moveCard(state, first, inProgress, 0);
+    const dispatch = planLoopAction(state, session);
+    assert.equal(dispatch?.kind, 'dispatch');
+    assert.equal(dispatch?.card.id, first);
+
+    // Its hand-off fills the only slot: the second card stays in Ready.
+    session.dispatches.set(first, { columnId: inProgress, activityBaseline: 0, dispatchedAt: 0 });
+    assert.equal(planLoopAction(state, session), undefined);
+
+    // A second slot admits the second card.
+    const parallel = planLoopAction(state, session, { slots: 2 });
+    assert.equal(parallel?.kind, 'advance');
+    assert.equal(parallel?.card.id, second);
+
+    // A hand-off still launching in its slot (e.g. waiting for an AI CLI)
+    // occupies that slot too.
+    const launching = createLoopSession();
+    assert.equal(planLoopAction(state, launching, { slots: 2, busyCardIds: new Set([first]) })?.card.id, second);
+    assert.equal(planLoopAction(state, launching, { slots: 1, busyCardIds: new Set([first]) }), undefined);
+  });
+
   test('selects AI-assigned cards and never human-assigned ones', () => {
     let { state, cardId } = boardWithCard([...FULL_COLUMNS], 1, 'AI task', { kind: 'ai' });
     const humanColumnId = state.columns[1]!.id;

@@ -141,16 +141,23 @@ export function paceWindowsFromSnapshot(
       }];
   const out: UsagePaceWindow[] = [];
   for (const window of source) {
-    if (window.resetsAt === undefined || !Number.isFinite(window.resetsAt)) {
-      continue;
-    }
     const usedPercent = window.usedPercent !== undefined && Number.isFinite(window.usedPercent)
       ? Math.min(100, Math.max(0, window.usedPercent))
       : Math.min(100, Math.max(0, 100 - window.remainingPercent));
+    const windowAsOfMs = window.asOfMs ?? asOfMs;
+    let resetsAtMs = window.resetsAt;
+    if (resetsAtMs === undefined || !Number.isFinite(resetsAtMs)) {
+      // An untouched window with no reset has not started: it would start,
+      // and run its full length, from the reading.
+      if (usedPercent > 0 || window.lengthMs === undefined || window.lengthMs <= 0) {
+        continue;
+      }
+      resetsAtMs = windowAsOfMs + window.lengthMs;
+    }
     out.push({
       usedPercent,
-      resetsAtMs: window.resetsAt,
-      asOfMs: window.asOfMs ?? asOfMs,
+      resetsAtMs,
+      asOfMs: windowAsOfMs,
       ...(window.lengthMs !== undefined && window.lengthMs > 0
         ? { lengthMs: window.lengthMs }
         : {}),
@@ -682,14 +689,19 @@ export function parseClaudeCodeUsageOutput(
       return unknownUsage('claude-code', 'Claude Code returned an invalid plan usage percentage.');
     }
     const resetText = match[3];
+    const lengthMs = windowName === 'session' ? FIVE_HOUR_WINDOW_MS : WEEKLY_WINDOW_MS;
     if (resetText === undefined) {
-      return unknownUsage('claude-code', 'Claude Code plan usage window is missing its reset time.');
+      if (usedPercent !== 0) {
+        return unknownUsage('claude-code', 'Claude Code plan usage window is missing its reset time.');
+      }
+      // An idle window has not started yet, so Claude Code prints no reset.
+      windows.push({ remainingPercent: 100, usedPercent: 0, lengthMs, asOfMs: now });
+      continue;
     }
     const resetsAt = parseClaudeResetTime(resetText, now);
     if (resetsAt === undefined) {
       return unknownUsage('claude-code', 'Claude Code returned an unreadable plan reset time.');
     }
-    const lengthMs = windowName === 'session' ? FIVE_HOUR_WINDOW_MS : WEEKLY_WINDOW_MS;
     windows.push({
       remainingPercent: 100 - usedPercent,
       usedPercent,

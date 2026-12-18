@@ -494,6 +494,8 @@ export function planLoopAction(
   let firstDefinition: LoopAction | undefined;
   let firstDispatch: LoopAction | undefined;
   let firstPreWorkAdvance: LoopAction | undefined;
+  /** Pre-work card moving into a work column (Ready → In Progress). */
+  let firstWorkAdmission: LoopAction | undefined;
 
   for (const [columnIndex, column] of state.columns.entries()) {
     if (column.role === 'done') {
@@ -622,7 +624,11 @@ export function planLoopAction(
         // Nothing to run in Backlog/Ready; the card trivially "completes" and
         // moves toward the work columns.
         if (nextColumn && nextColumn.role !== 'done' && canAdvanceIntoColumn(state, session, nextColumn)) {
-          firstPreWorkAdvance ??= { kind: 'advance', card, toColumn: nextColumn };
+          if (isPreWorkColumn(nextColumn)) {
+            firstPreWorkAdvance ??= { kind: 'advance', card, toColumn: nextColumn };
+          } else {
+            firstWorkAdmission ??= { kind: 'advance', card, toColumn: nextColumn };
+          }
         }
         continue;
       }
@@ -654,6 +660,13 @@ export function planLoopAction(
   }
   if (!handoffPending && firstDispatch) {
     return firstDispatch;
+  }
+  // A card enters a work column only when it can be dispatched next: a slot is
+  // free and no card already there is waiting for one. Otherwise every Ready
+  // card would be pulled into In Progress at once, most of them with nothing
+  // running and nothing on the card to say so.
+  if (!handoffPending && !firstDispatch && firstWorkAdmission) {
+    return firstWorkAdmission;
   }
   return undefined;
 }

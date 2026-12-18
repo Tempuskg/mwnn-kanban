@@ -132,4 +132,30 @@ suite('evaluateCliPace', () => {
     assert.equal(evaluateCliPace([behind], NOW).status, 'behind');
     assert.equal(evaluateCliPace([behind, ahead], NOW).status, 'not-behind');
   });
+
+  test('an untouched window is behind even at 0% elapsed', () => {
+    // An idle rolling window: it starts on first use, so it never elapses.
+    const idle = fiveHour(0, { resetsAtMs: NOW + FIVE_HOUR_WINDOW_MS, asOfMs: NOW });
+    const pace = evaluateCliPace([idle], NOW);
+    assert.equal(pace.status, 'behind');
+  });
+
+  test('a window that reset since its reading is behind, measured in the new window', () => {
+    // Old window ended 1h ago at 91% used; the current one is 1h of 5h in.
+    const window = fiveHour(91, { resetsAtMs: NOW - HOUR, asOfMs: NOW - 2 * HOUR });
+    const pace = evaluateCliPace([window], NOW);
+    assert.deepEqual(pace, { status: 'behind', variancePoints: -20, elapsedPercent: 20 });
+  });
+
+  test('a long-ended window rolls forward whole cycles', () => {
+    const window = fiveHour(50, { resetsAtMs: NOW - 2 * FIVE_HOUR_WINDOW_MS - HOUR, asOfMs: NOW - 30 * 24 * HOUR });
+    const pace = evaluateCliPace([window], NOW);
+    assert.deepEqual(pace, { status: 'behind', variancePoints: -20, elapsedPercent: 20 });
+  });
+
+  test('a reset window does not make an ahead window eligible', () => {
+    const reset = fiveHour(91, { resetsAtMs: NOW - HOUR, asOfMs: NOW - 2 * HOUR });
+    const ahead = fiveHour(90, { resetsAtMs: NOW + 4 * HOUR, asOfMs: NOW });
+    assert.equal(evaluateCliPace([reset, ahead], NOW).status, 'not-behind');
+  });
 });

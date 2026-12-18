@@ -147,6 +147,28 @@ suite('Claude Code local /usage parsing', () => {
     assert.match(snapshot.kind === 'unknown' ? snapshot.reason : '', /missing its reset time/i);
   });
 
+  test('an idle session with no reset time is an untouched window', () => {
+    const snapshot = parseClaudeCodeUsageOutput(JSON.stringify({
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      local_command: 'usage',
+      num_turns: 0,
+      duration_api_ms: 0,
+      result: 'Current session: 0% used\n'
+        + 'Current week (all models): 27% used · resets Oct 12, 3am (America/Regina)',
+    }), CLAUDE_NOW);
+    assert.equal(snapshot.kind, 'reported');
+    if (snapshot.kind !== 'reported') {
+      return;
+    }
+    assert.equal(snapshot.remainingPercent, 73);
+    assert.equal(snapshot.resetsAt, Date.parse('2026-10-12T09:00:00.000Z'));
+    const idle = snapshot.windows?.find((window) => window.usedPercent === 0);
+    assert.ok(idle);
+    assert.equal(idle.resetsAt, undefined);
+  });
+
   test('an API-key account that reports no plan windows is unknown with a reason', async () => {
     const snapshot = parseClaudeCodeUsageOutput(
       await readClaudeFixture('claude-usage-api-key.json'),
