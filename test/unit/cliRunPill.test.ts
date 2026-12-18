@@ -7,6 +7,7 @@ interface CliRun {
   readonly providerLabel: string;
   readonly statusLine: string;
   readonly stoppable: boolean;
+  readonly waiting?: boolean;
   readonly dispatchId?: string;
   readonly requestedModel?: string;
   readonly actualModel?: string;
@@ -15,7 +16,14 @@ interface CliRun {
 
 const { nextCliRunStatus, cliRunPillView } = require('../../../media/board.js') as {
   nextCliRunStatus(previous: CliRun | undefined, message: CliRunStatus): CliRun | null;
-  cliRunPillView(run: CliRun): { label: string; model: string; confirmed: boolean; thinkingLevel: string; title: string };
+  cliRunPillView(run: CliRun): {
+    label: string;
+    model: string;
+    confirmed: boolean;
+    thinkingLevel: string;
+    title: string;
+    waiting?: boolean;
+  };
 };
 
 /** The extension-host tracker feeding the webview reducer, as the board does. */
@@ -43,13 +51,16 @@ suite('card running pill model tracking', () => {
 
     run.setModel({ requested: 'sonnet' });
     run.start();
-    assert.deepEqual(cliRunPillView(runs.get('card-a')!), {
-      label: 'Claude Code running',
-      model: 'sonnet',
-      confirmed: false,
-      thinkingLevel: '',
-      title: 'Claude Code is working on this card on requested model sonnet (not yet confirmed by the CLI)',
-    });
+    const pending = cliRunPillView(runs.get('card-a')!);
+    assert.equal(pending.label, 'Claude Code running');
+    assert.equal(pending.model, 'sonnet');
+    assert.equal(pending.confirmed, false);
+    assert.equal(pending.thinkingLevel, '');
+    assert.equal(
+      pending.title,
+      'Claude Code is working on this card on requested model sonnet (not yet confirmed by the CLI)',
+    );
+    assert.equal(pending.waiting, false);
 
     run.setModel({ requested: 'sonnet', actual: 'claude-sonnet-5-5' });
     const view = cliRunPillView(runs.get('card-a')!);
@@ -220,6 +231,32 @@ suite('card running pill model tracking', () => {
     assert.equal(view.model, '');
     assert.equal(view.thinkingLevel, 'xhigh');
     assert.equal(view.title, 'Codex is working on this card at thinking level xhigh');
+  });
+
+  test('a usage or pace wait shows a waiting pill for the CLI and clears when the wait ends', () => {
+    const waiting = nextCliRunStatus(undefined, {
+      cardId: 'card-a',
+      providerLabel: 'OpenAI Codex CLI',
+      running: true,
+      waiting: true,
+      dispatchId: 'wait:card-a',
+      statusLine: "Waiting for OpenAI Codex CLI's usage limit to reset",
+    });
+    assert.ok(waiting);
+    assert.equal(waiting.waiting, true);
+    const view = cliRunPillView(waiting);
+    assert.equal(view.label, 'OpenAI Codex CLI waiting');
+    assert.equal(view.waiting, true);
+    assert.match(view.title, /waiting on OpenAI Codex CLI/);
+    assert.equal(view.model, '');
+
+    const cleared = nextCliRunStatus(waiting, {
+      cardId: 'card-a',
+      providerLabel: '',
+      running: false,
+      dispatchId: 'wait:card-a',
+    });
+    assert.equal(cleared, null);
   });
 
   test('a retry does not inherit the earlier dispatch thinking level, and blanks are ignored', () => {

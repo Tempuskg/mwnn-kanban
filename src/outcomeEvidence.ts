@@ -4,6 +4,7 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { promisify } from 'node:util';
+import { redactSecrets } from './agentCliCredit';
 import type { Card } from './types';
 import { resolveSharedWorkerRoot } from './workerStoreLocation';
 
@@ -152,6 +153,48 @@ export function requirementsDigest(card: Card): string {
 }
 
 /** True for a gate rejection caused only by a missing or invalid profile. */
+/** Output lines kept from a failed independent check. */
+export const CHECK_FAILURE_OUTPUT_LINES = 20;
+const CHECK_FAILURE_OUTPUT_CHARS = 2_000;
+/** Terminal colour and cursor codes, so the recorded output is plain text. */
+const ANSI_ESCAPE = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*[A-Za-z]`, 'gu');
+
+/**
+ * Why an independent check failed, with the end of its output so the cause is
+ * on the card. Output lines are indented four spaces: none can start a line
+ * with `STATUS:` or `###` and be read as a completion marker or an Activity
+ * entry, and markdown renders them as a code block.
+ */
+export function describeCheckFailure(
+  command: Pick<EvidenceCommand, 'id' | 'command' | 'args'>,
+  result: EvidenceCommandResult,
+  aborted: boolean,
+): string {
+  const invoked = [command.command, ...command.args].join(' ');
+  const how = !result.started
+    ? `could not be started${result.error ? ` (${result.error})` : ''}`
+    : result.cancelled || aborted
+      ? 'timed out or was cancelled'
+      : result.error
+        ? `failed: ${result.error}`
+        : `failed with exit code ${result.exitCode ?? 'unknown'}`;
+  const summary = `Independent check ${command.id} (\`${invoked}\`) ${how}.`;
+  const lines = `${result.stdout}\n${result.stderr}`
+    .replace(ANSI_ESCAPE, '')
+    .split(/\r?\n/u)
+    .map((line) => line.trimEnd())
+    .filter((line) => line.length > 0);
+  if (lines.length === 0) {
+    return summary;
+  }
+  let tail = lines.slice(-CHECK_FAILURE_OUTPUT_LINES).join('\n');
+  if (tail.length > CHECK_FAILURE_OUTPUT_CHARS) {
+    tail = tail.slice(-CHECK_FAILURE_OUTPUT_CHARS);
+  }
+  const indented = redactSecrets(tail).split('\n').map((line) => `    ${line}`).join('\n');
+  return `${summary}\nLast output:\n\n${indented}`;
+}
+
 export function isVerificationProfileFailure(reason: string): boolean {
   return reason.startsWith(LEGACY_PROFILE_FAILURE) || reason.startsWith(PROFILE_FAILURE_PREFIX);
 }
@@ -405,14 +448,8 @@ export function createOutcomeEvidenceFactory(deps: OutcomeEvidenceDeps): Outcome
     }
     let used = false;
     let acceptedRevalidate: (() => Promise<boolean>) | undefined;
-    return {
-      ...(createdProfile !== undefined ? { createdProfile } : {}),
-      async revalidate() {
-        try { return await acceptedRevalidate?.() ?? false; } catch { return false; }
-      },
-      async verify() {
-        if (used) { return { valid: false, reason: 'Verification session was already consumed.' }; }
-        used = true;
+    /** One full run of the checks against the tree as it is now. */
+    const runChecks = async (): Promise<OutcomeEvidenceResult> => {
         if (!initial) { return { valid: false, reason: preparationError }; }
         const frozen = initial;
         try {
@@ -487,7 +524,7 @@ export function createOutcomeEvidenceFactory(deps: OutcomeEvidenceDeps): Outcome
               input.signal.removeEventListener('abort', cancel);
             }
             if (!result.started || result.cancelled || controller.signal.aborted || result.exitCode !== 0 || result.error) {
-              return { valid: false, reason: `Independent check ${command.id} failed, timed out or was cancelled.` };
+              return { valid: false, reason: describeCheckFailure(command, result, controller.signal.aborted) };
             }
             // Only the built-in node:test runs have a known output format to count.
             const isTest = builtIn && (command.id === 'tests' || command.id === 'focused-tests');
@@ -530,6 +567,24 @@ export function createOutcomeEvidenceFactory(deps: OutcomeEvidenceDeps): Outcome
         } catch {
           return { valid: false, reason: 'Independent verification or receipt persistence failed; completion was not accepted.' };
         }
+    };
+    return {
+      ...(createdProfile !== undefined ? { createdProfile } : {}),
+      async revalidate() {
+        try {
+          if (!acceptedRevalidate) { return false; }
+          if (await acceptedRevalidate()) { return true; }
+          // The tree changed after the checks passed - in a shared workspace,
+          // usually another agent's finished work. Stale evidence is never
+          // accepted: run the same checks again against the tree as it is now
+          // (the caller holds the workspace exclusively, so it cannot move).
+          return (await runChecks()).valid;
+        } catch { return false; }
+      },
+      async verify() {
+        if (used) { return { valid: false, reason: 'Verification session was already consumed.' }; }
+        used = true;
+        return runChecks();
       },
     };
   };

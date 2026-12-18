@@ -303,6 +303,12 @@ export interface CliRunStatus {
   readonly running: boolean;
   readonly statusLine?: string;
   /**
+   * True while the AI loop is holding the card for a usage-reset or behind-pace
+   * wait rather than running a CLI. The board shows a waiting pill instead of
+   * the running one; omitted (or false) for an active process.
+   */
+  readonly waiting?: boolean;
+  /**
    * True when the run is a single-card run the board's Stop button can abort.
    * AI loop dispatches also badge their card but are stopped from the loop
    * controls, so they omit this.

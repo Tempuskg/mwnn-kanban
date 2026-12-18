@@ -259,6 +259,32 @@ export function formatUsageWaitProgress(
   return `Waiting for ${labelsOf(plan.providers)}'s usage limit to reset. No reset time was reported, so rechecking every 30 minutes (next at ${formatTime(plan.until)}). Stop ends the run.`;
 }
 
+/**
+ * Compact status line for the board waiting pill, from the structured wait
+ * state the runner reports (no full plan object required).
+ */
+export function formatUsageWaitBoardStatus(
+  wait: {
+    readonly providerLabel: string;
+    readonly resetsAt?: number;
+    readonly nextCheckAt?: number;
+    readonly paceWait?: true;
+  },
+  formatTime: (at: number) => string = defaultFormatTime,
+): string {
+  if (wait.paceWait) {
+    const when = wait.nextCheckAt !== undefined ? ` (next check ${formatTime(wait.nextCheckAt)})` : '';
+    return wait.providerLabel === 'an AI CLI'
+      ? `Waiting for an AI CLI to fall behind pace${when}`
+      : `Waiting for ${wait.providerLabel} to fall behind pace${when}`;
+  }
+  if (wait.resetsAt !== undefined) {
+    return `Waiting for ${wait.providerLabel}'s usage limit to reset at ${formatTime(wait.resetsAt)}`;
+  }
+  const when = wait.nextCheckAt !== undefined ? ` (next check ${formatTime(wait.nextCheckAt)})` : '';
+  return `Waiting for ${wait.providerLabel}'s usage limit to reset${when}`;
+}
+
 export interface UsageWaitStartRecord {
   readonly at: Date;
   readonly kind: AgentCliHandoffKind;
@@ -448,4 +474,119 @@ export function formatPaceWaitResumeEntry(
     `### ${at.toISOString()} - AI loop resumed after a behind-pace wait`,
     `${label} fell behind pace; dispatching the ${STAGE_LABELS[kind]} stage on ${label}.`,
   ].join('\n');
+}
+
+/** An active (non-declined) usage-reset wait plan. */
+export type ActiveUsageWaitPlan = Exclude<UsageWaitPlan, { kind: 'decline' }>;
+
+/** An active (non-declined) behind-pace wait plan. */
+export type ActivePaceWaitPlan = Exclude<PaceWaitPlan, { kind: 'decline' }>;
+
+/** Remaining wait budget below this warrants one Activity update. */
+export const USAGE_WAIT_BUDGET_NOTICE_MS = 60 * 60_000;
+
+function providersKey(providers: readonly AgentCliProviderId[]): string {
+  return [...providers].sort().join(',');
+}
+
+/**
+ * True when a usage-wait re-check should append an Activity entry: the awaited
+ * CLI, reset time, or plan kind changed, or the remaining wait budget just
+ * dropped below an hour. An unchanged recheck (same plan, `until` advanced by
+ * another 30 minutes) returns false so the card is not flooded.
+ */
+export function usageWaitPlanChanged(
+  previous: ActiveUsageWaitPlan,
+  next: ActiveUsageWaitPlan,
+  previousRemainingMs: number,
+  nextRemainingMs: number,
+): boolean {
+  if (previous.kind !== next.kind) {
+    return true;
+  }
+  if (previous.kind === 'reset' && next.kind === 'reset') {
+    if (previous.provider !== next.provider || previous.resetsAt !== next.resetsAt) {
+      return true;
+    }
+  } else if (previous.kind === 'recheck' && next.kind === 'recheck') {
+    if (providersKey(previous.providers) !== providersKey(next.providers)) {
+      return true;
+    }
+  }
+  return previousRemainingMs >= USAGE_WAIT_BUDGET_NOTICE_MS
+    && nextRemainingMs < USAGE_WAIT_BUDGET_NOTICE_MS;
+}
+
+/**
+ * True when a behind-pace re-check should append an Activity entry. Same rules
+ * as {@link usageWaitPlanChanged}: CLI / predicted time / plan kind / budget.
+ */
+export function paceWaitPlanChanged(
+  previous: ActivePaceWaitPlan,
+  next: ActivePaceWaitPlan,
+  previousRemainingMs: number,
+  nextRemainingMs: number,
+): boolean {
+  if (previous.kind !== next.kind) {
+    return true;
+  }
+  if (previous.kind === 'pace' && next.kind === 'pace') {
+    if (previous.provider !== next.provider || previous.predictedBehindAt !== next.predictedBehindAt) {
+      return true;
+    }
+  }
+  return previousRemainingMs >= USAGE_WAIT_BUDGET_NOTICE_MS
+    && nextRemainingMs < USAGE_WAIT_BUDGET_NOTICE_MS;
+}
+
+function formatRemainingBudget(remainingMs: number): string {
+  const hours = Math.max(0, remainingMs) / 3_600_000;
+  if (hours >= 1) {
+    return `${Math.round(hours * 100) / 100} hours left in the wait budget`;
+  }
+  const minutes = Math.max(1, Math.round(hours * 60));
+  return `${minutes} minute${minutes === 1 ? '' : 's'} left in the wait budget`;
+}
+
+export interface UsageWaitUpdateRecord {
+  readonly at: Date;
+  readonly kind: AgentCliHandoffKind;
+  readonly plan: ActiveUsageWaitPlan;
+  readonly remainingMs: number;
+}
+
+/** Card Activity entry when a usage wait's plan meaningfully changes mid-wait. */
+export function formatUsageWaitUpdateEntry(record: UsageWaitUpdateRecord): string {
+  const waitingFor = record.plan.kind === 'reset'
+    ? AGENT_CLI_LABELS[record.plan.provider]
+    : labelsOf(record.plan.providers);
+  const resetTime = record.plan.kind === 'reset'
+    ? new Date(record.plan.resetsAt).toISOString()
+    : 'unknown, rechecking every 30 minutes';
+  const nextCheck = new Date(record.plan.until).toISOString();
+  return redactSecrets([
+    `### ${record.at.toISOString()} - AI loop still waiting for a usage limit reset`,
+    `Stage: ${STAGE_LABELS[record.kind]}. Waiting for: ${waitingFor}. Reset time: ${resetTime}.`,
+    `Next check: ${nextCheck}. ${formatRemainingBudget(record.remainingMs)}.`,
+  ].join('\n'));
+}
+
+export interface PaceWaitUpdateRecord {
+  readonly at: Date;
+  readonly kind: AgentCliHandoffKind;
+  readonly plan: ActivePaceWaitPlan;
+  readonly remainingMs: number;
+}
+
+/** Card Activity entry when a behind-pace wait's plan meaningfully changes. */
+export function formatPaceWaitUpdateEntry(record: PaceWaitUpdateRecord): string {
+  const predicted = record.plan.kind === 'pace'
+    ? `${AGENT_CLI_LABELS[record.plan.provider]} at ${new Date(record.plan.predictedBehindAt).toISOString()}`
+    : 'unknown, rechecking every 30 minutes';
+  const nextCheck = new Date(record.plan.until).toISOString();
+  return redactSecrets([
+    `### ${record.at.toISOString()} - AI loop still waiting for an AI CLI to fall behind pace`,
+    `Stage: ${STAGE_LABELS[record.kind]}. Predicted: ${predicted}.`,
+    `Next check: ${nextCheck}. ${formatRemainingBudget(record.remainingMs)}.`,
+  ].join('\n'));
 }

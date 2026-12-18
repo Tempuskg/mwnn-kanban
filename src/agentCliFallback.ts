@@ -89,15 +89,21 @@ import {
   formatPaceWaitProgress,
   formatPaceWaitResumeEntry,
   formatPaceWaitStartEntry,
+  formatPaceWaitUpdateEntry,
   formatUsageResetHandoffNote,
   formatUsageWaitProgress,
   formatUsageWaitResumeEntry,
   formatUsageWaitStartEntry,
+  formatUsageWaitUpdateEntry,
+  paceWaitPlanChanged,
   planPaceWait,
   planUsageWait,
   selectRecoveredCli,
+  usageWaitPlanChanged,
   usageWaitProviderLabel,
   waitUntilWallClock,
+  type ActivePaceWaitPlan,
+  type ActiveUsageWaitPlan,
   type UsageWaitCandidate,
 } from './aiLoopUsageWait';
 import type { BoardState, Card } from './types';
@@ -306,11 +312,12 @@ export interface AgentCliFallbackDeps {
   /** Called once when the run pauses because no eligible CLI is left. */
   readonly onPause?: (reason: string) => void;
   /**
-   * Structured state of a usage-reset wait: called with the wait before its
-   * progress line, and with `undefined` before any later progress line once
-   * the wait resumes, is declined, or is cancelled.
+   * Structured state of a usage-reset or behind-pace wait: called with the wait
+   * before its progress line, and with `undefined` before any later progress
+   * line once the wait resumes, is declined, or is cancelled. `cardId` is
+   * always the card being held so the board can show or clear a waiting pill.
    */
-  readonly onUsageWait?: (wait: AgentCliUsageWaitState | undefined) => void;
+  readonly onUsageWait?: (wait: AgentCliUsageWaitState | undefined, cardId: string) => void;
   /**
    * Consulted immediately before *every* CLI process this runner launches -
    * the first attempt of a stage, a credit-fallback replacement, and a model
@@ -342,6 +349,14 @@ export interface AgentCliFallbackDeps {
    * CLI choice changes and no usage is probed.
    */
   readonly orchestrator?: AgentCliUsageOrchestrator;
+  /**
+   * Called after the orchestrator chooses a CLI for an implementation stage
+   * and before the hand-off starts. Used by the AI loop to move a Ready card
+   * into Implement only once a CLI is known — so a behind-pace or usage wait
+   * keeps the card in Ready. No-op when the card is already past Ready.
+   * Omitted for fixed-CLI runs (the loop advances before dispatch as before).
+   */
+  readonly admitImplementationFromReady?: (cardId: string) => Promise<void>;
   /** The full orchestrator ranking (with skipped CLIs) for each choice it makes. */
   readonly onRanking?: (lines: readonly string[]) => void;
   /**
@@ -484,9 +499,11 @@ export function createAgentCliFallbackRunner(deps: AgentCliFallbackDeps): AgentC
     };
     let waitedFor: AgentCliProviderId | undefined;
     let waited = false;
+    let lastPlan: ActiveUsageWaitPlan | undefined;
+    let lastRemainingMs = Number.POSITIVE_INFINITY;
     const clearWait = (): void => {
       if (waited) {
-        deps.onUsageWait?.(undefined);
+        deps.onUsageWait?.(undefined, card.id);
       }
     };
     try {
@@ -521,6 +538,7 @@ export function createAgentCliFallbackRunner(deps: AgentCliFallbackDeps): AgentC
         if (plan.kind === 'decline') {
           return { kind: 'declined', reason: plan.reason };
         }
+        const remainingMs = deadline - nowMs();
         if (!waited) {
           await appendIfCardExists(
             deps.store,
@@ -534,11 +552,30 @@ export function createAgentCliFallbackRunner(deps: AgentCliFallbackDeps): AgentC
               maxWaitHours,
             }),
           );
+        } else if (
+          lastPlan
+          && usageWaitPlanChanged(lastPlan, plan, lastRemainingMs, remainingMs)
+        ) {
+          await appendIfCardExists(
+            deps.store,
+            card.id,
+            formatUsageWaitUpdateEntry({
+              at: now(),
+              kind,
+              plan,
+              remainingMs,
+            }),
+          );
         }
+        lastPlan = plan;
+        lastRemainingMs = remainingMs;
         waited = true;
-        deps.onUsageWait?.(plan.kind === 'reset'
-          ? { providerLabel: labelForWait(plan.provider), resetsAt: plan.resetsAt }
-          : { providerLabel: plan.providers.map(labelForWait).join(', '), nextCheckAt: plan.until });
+        deps.onUsageWait?.(
+          plan.kind === 'reset'
+            ? { providerLabel: labelForWait(plan.provider), resetsAt: plan.resetsAt, nextCheckAt: plan.until }
+            : { providerLabel: plan.providers.map(labelForWait).join(', '), nextCheckAt: plan.until },
+          card.id,
+        );
         deps.onProgress?.(formatUsageWaitProgress(plan));
         waitedFor = plan.kind === 'reset' ? plan.provider : undefined;
         if (!(await waitUntilWallClock(plan.until, clock))) {
@@ -608,9 +645,11 @@ export function createAgentCliFallbackRunner(deps: AgentCliFallbackDeps): AgentC
     };
     let ranking = initial;
     let waited = false;
+    let lastPlan: ActivePaceWaitPlan | undefined;
+    let lastRemainingMs = Number.POSITIVE_INFINITY;
     const clearWait = (): void => {
       if (waited) {
-        deps.onUsageWait?.(undefined);
+        deps.onUsageWait?.(undefined, card.id);
       }
     };
     try {
@@ -639,6 +678,7 @@ export function createAgentCliFallbackRunner(deps: AgentCliFallbackDeps): AgentC
         if (plan.kind === 'decline') {
           return { kind: 'declined', reason: plan.reason };
         }
+        const remainingMs = deadline - nowMs();
         if (!waited) {
           await appendIfCardExists(
             deps.store,
@@ -651,7 +691,23 @@ export function createAgentCliFallbackRunner(deps: AgentCliFallbackDeps): AgentC
               maxWaitHours,
             }),
           );
+        } else if (
+          lastPlan
+          && paceWaitPlanChanged(lastPlan, plan, lastRemainingMs, remainingMs)
+        ) {
+          await appendIfCardExists(
+            deps.store,
+            card.id,
+            formatPaceWaitUpdateEntry({
+              at: now(),
+              kind,
+              plan,
+              remainingMs,
+            }),
+          );
         }
+        lastPlan = plan;
+        lastRemainingMs = remainingMs;
         waited = true;
         const providerLabel = plan.kind === 'pace'
           ? AGENT_CLI_LABELS[plan.provider]
@@ -660,7 +716,7 @@ export function createAgentCliFallbackRunner(deps: AgentCliFallbackDeps): AgentC
           providerLabel,
           nextCheckAt: plan.until,
           paceWait: true,
-        });
+        }, card.id);
         deps.onProgress?.(formatPaceWaitProgress(plan));
         if (!(await waitUntilWallClock(plan.until, clock))) {
           return { kind: 'cancelled' };
@@ -864,6 +920,7 @@ export function createAgentCliFallbackRunner(deps: AgentCliFallbackDeps): AgentC
             };
           }
           if (waited.kind === 'declined') {
+            // Card stays where it is (Ready for an orchestrated admission).
             await pauseOrchestrated(card, request.kind, waited.reason);
             return { kind: 'paused', reason: waited.reason };
           }
@@ -874,6 +931,11 @@ export function createAgentCliFallbackRunner(deps: AgentCliFallbackDeps): AgentC
           return { kind: 'paused', reason: decision.reason };
         }
         active = decision.target;
+        // Move Ready → Implement only after a CLI is chosen, so a wait or
+        // decline never parks the card in Implement with nothing running.
+        if (request.kind === 'implementation' && deps.admitImplementationFromReady) {
+          await deps.admitImplementationFromReady(card.id);
+        }
         await appendIfCardExists(
           deps.store,
           card.id,

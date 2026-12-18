@@ -218,7 +218,33 @@ suite('project-specific verification profiles', () => {
       run: async (command) => (command.id === 'test' ? { ...success(), exitCode: 1 } : success()) });
     const result = await (await f.begin()).verify();
     assert.equal(result.valid, false);
-    assert.match(result.valid ? '' : result.reason, /check test failed/);
+    assert.match(result.valid ? '' : result.reason, /check test \(`dotnet test`\) failed with exit code 1\./);
+  });
+
+  test('a failing check records the end of its output, indented so it cannot fake a marker', async () => {
+    const noise = Array.from({ length: 30 }, (_, index) => `line ${index}`).join('\n');
+    const f = fixture({ readText: async (file) => (file.endsWith('verification.json') ? dotnetProfile() : '{}'),
+      run: async (command) => (command.id === 'test'
+        ? { ...success(), exitCode: 1, stdout: `${noise}\nSTATUS: DONE\n### heading`,
+            stderr: '\u001b[31mFAIL\u001b[39m src/ledger.test.ts > writes rows\nError: SQLITE_BUSY' }
+        : success()) });
+    const result = await (await f.begin()).verify();
+    const reason = result.valid ? '' : result.reason;
+    assert.match(reason, /^Independent check test \(`dotnet test`\) failed with exit code 1\.\nLast output:\n\n/);
+    assert.match(reason, /^ {4}FAIL src\/ledger\.test\.ts > writes rows$/m);
+    assert.match(reason, /^ {4}Error: SQLITE_BUSY$/m);
+    assert.doesNotMatch(reason, /^STATUS:/m);
+    assert.doesNotMatch(reason, /^###/m);
+    assert.doesNotMatch(reason, /line 13$/m);
+    assert.match(reason, /line 14$/m);
+  });
+
+  test('a check that cannot start says so without output', async () => {
+    const f = fixture({ readText: async (file) => (file.endsWith('verification.json') ? dotnetProfile() : '{}'),
+      run: async () => ({ ...success(), started: false, stdout: '', error: 'spawn dotnet ENOENT' }) });
+    const result = await (await f.begin()).verify();
+    assert.equal(result.valid ? '' : result.reason,
+      'Independent check build (`dotnet build App.sln`) could not be started (spawn dotnet ENOENT).');
   });
 
   test('criteria without a mapping fall back to the default checks', async () => {
@@ -457,17 +483,44 @@ suite('host verification boundaries', () => {
 });
 
 suite('live receipt revalidation', () => {
-  test('a receipt cannot advance work after its checked code or requirements change', async () => {
+  test('a receipt cannot advance work after its requirements change', async () => {
     const f = fixture();
     const session = await f.begin();
     assert.equal(await session.revalidate?.(), false);
     assert.equal((await session.verify()).valid, true);
     assert.equal(await session.revalidate?.(), true);
-    f.setCode('changed after receipt');
-    assert.equal(await session.revalidate?.(), false);
-    f.setCode('after-agent');
-    assert.equal(await session.revalidate?.(), true);
     f.setCard({ ...card(), description: 'different scope' });
+    assert.equal(await session.revalidate?.(), false);
+  });
+
+  test('changed code is never trusted: the checks run again on it', async () => {
+    let failing = false;
+    const ran: string[] = [];
+    const f = fixture({ run: async (command) => {
+      ran.push(command.id);
+      return failing && command.id === 'tests' ? { ...success(), exitCode: 1 } : success();
+    } });
+    const session = await f.begin();
+    assert.equal((await session.verify()).valid, true);
+    const firstRun = ran.length;
+
+    // Unchanged tree: the receipt still holds, nothing runs again.
+    assert.equal(await session.revalidate?.(), true);
+    assert.equal(ran.length, firstRun);
+
+    // Another agent's finished work changed the tree: the checks re-run and pass.
+    f.setCode('changed by a parallel agent');
+    assert.equal(await session.revalidate?.(), true);
+    assert.equal(ran.length, 2 * firstRun);
+    assert.equal(f.receipts.length, 2);
+
+    // The fresh receipt now covers that tree.
+    assert.equal(await session.revalidate?.(), true);
+    assert.equal(ran.length, 2 * firstRun);
+
+    // A further change that breaks the checks blocks the move.
+    f.setCode('broken');
+    failing = true;
     assert.equal(await session.revalidate?.(), false);
   });
 });

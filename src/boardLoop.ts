@@ -130,6 +130,13 @@ export interface LoopOptions {
   readonly concurrency?: number;
   /** Appended to wait progress lines, e.g. the licence-cap upgrade nudge. */
   readonly concurrencyNote?: string;
+  /**
+   * When true (orchestrated CLI runs), a Ready card is dispatched while still
+   * in Ready so the Usage Orchestrator can choose a CLI — and wait when none
+   * qualifies — before the card enters Implement. Fixed-CLI runs omit this and
+   * keep the advance-then-dispatch flow.
+   */
+  readonly chooseCliBeforeImplement?: boolean;
 }
 
 export interface LoopSummary {
@@ -463,6 +470,8 @@ export interface PlanLoopOptions {
   readonly reviewFreshDefinitions?: boolean;
   /** See LoopOptions.verifyWithAi. */
   readonly verifyWithAi?: boolean;
+  /** See LoopOptions.chooseCliBeforeImplement. */
+  readonly chooseCliBeforeImplement?: boolean;
   /** Hand-offs that may be open at once; default 1. */
   readonly slots?: number;
   /**
@@ -486,6 +495,7 @@ export function planLoopAction(
 ): LoopAction | undefined {
   const reviewFreshDefinitions = options.reviewFreshDefinitions === true;
   const verifyWithAi = options.verifyWithAi === true;
+  const chooseCliBeforeImplement = options.chooseCliBeforeImplement === true;
   const busy = options.busyCardIds ?? new Set<string>();
   const slots = Math.max(1, options.slots ?? 1);
   const handoffPending = countOpenHandoffs(state, session, busy) >= slots;
@@ -494,7 +504,7 @@ export function planLoopAction(
   let firstDefinition: LoopAction | undefined;
   let firstDispatch: LoopAction | undefined;
   let firstPreWorkAdvance: LoopAction | undefined;
-  /** Pre-work card moving into a work column (Ready → In Progress). */
+  /** Pre-work card moving into a work column (Ready → In Progress), or a Ready dispatch when choosing the CLI first. */
   let firstWorkAdmission: LoopAction | undefined;
 
   for (const [columnIndex, column] of state.columns.entries()) {
@@ -622,10 +632,14 @@ export function planLoopAction(
           continue; // freshly defined — rests here until a human reviews it
         }
         // Nothing to run in Backlog/Ready; the card trivially "completes" and
-        // moves toward the work columns.
+        // moves toward the work columns. Orchestrated runs dispatch from Ready
+        // instead of advancing first, so a CLI is chosen (or a wait recorded)
+        // before the card enters Implement.
         if (nextColumn && nextColumn.role !== 'done' && canAdvanceIntoColumn(state, session, nextColumn)) {
           if (isPreWorkColumn(nextColumn)) {
             firstPreWorkAdvance ??= { kind: 'advance', card, toColumn: nextColumn };
+          } else if (chooseCliBeforeImplement && column.role === 'ready') {
+            firstWorkAdmission ??= { kind: 'dispatch', card, column };
           } else {
             firstWorkAdmission ??= { kind: 'advance', card, toColumn: nextColumn };
           }
@@ -749,6 +763,9 @@ export async function runBoardLoop(
     ...(options.verifyWithAi === undefined
       ? {}
       : { verifyWithAi: options.verifyWithAi }),
+    ...(options.chooseCliBeforeImplement === undefined
+      ? {}
+      : { chooseCliBeforeImplement: options.chooseCliBeforeImplement }),
   };
 
   const session = options.session ?? createLoopSession();
@@ -1035,8 +1052,12 @@ export async function runBoardLoop(
           return;
         }
         if (handoffStarted(result)) {
+          // An orchestrated Ready dispatch may have moved the card into
+          // Implement after choosing a CLI; record the column it occupies now
+          // so pruneLoopSession does not drop a successful hand-off.
+          const after = findCardColumn(await store.reload(), card.id);
           session.dispatches.set(card.id, {
-            columnId: action.column.id,
+            columnId: after?.id ?? action.column.id,
             activityBaseline: handoffActivityBaseline(result, (card.activity ?? '').length),
             ...(typeof result !== 'boolean' && result.revalidateOutcome
               ? { revalidateOutcome: result.revalidateOutcome } : {}),
@@ -1076,6 +1097,10 @@ function findCard(state: BoardState, cardId: string): Card | undefined {
     }
   }
   return undefined;
+}
+
+function findCardColumn(state: BoardState, cardId: string): Column | undefined {
+  return state.columns.find((column) => column.cards.some((card) => card.id === cardId));
 }
 
 /** Prompt asking the AI whether an agent could implement the card autonomously. */

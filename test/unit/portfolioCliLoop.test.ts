@@ -178,7 +178,9 @@ test('a usage-reset wait reports structured usageWait, then omits the key once t
   await session.runCard(project('A'), 'same', progress => { reports.push(progress); });
   const waiting = reports.findIndex(progress => progress.usageWait !== undefined);
   assert.ok(waiting >= 0);
-  assert.deepEqual(reports[waiting]!.usageWait, { providerLabel: 'OpenAI Codex CLI', resetsAt: reset });
+  assert.equal(reports[waiting]!.usageWait?.providerLabel, 'OpenAI Codex CLI');
+  assert.equal(reports[waiting]!.usageWait?.resetsAt, reset);
+  assert.equal(typeof reports[waiting]!.usageWait?.nextCheckAt, 'number');
   assert.match(reports[waiting]!.message, /^Waiting for /);
   const after = reports.slice(waiting + 1).find(progress => !('usageWait' in progress));
   assert.ok(after, 'a later report omits usageWait'); assert.match(after.message, /has reset/);

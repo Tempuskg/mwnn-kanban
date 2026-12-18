@@ -72,6 +72,7 @@ import {
   createAgentCliFallbackRunner,
   readAgentCliFallbackOrder,
   type AgentCliFallbackSettings,
+  type AgentCliUsageWaitState,
 } from './agentCliFallback';
 import { createAgentCliUsageOrchestrator } from './agentCliOrchestrator';
 import {
@@ -95,7 +96,7 @@ import {
   readAiLoopMaxDispatches,
   type AiLoopRunOutcome,
 } from './aiLoopBudget';
-import { readAiLoopUsageResetMaxWaitHours } from './aiLoopUsageWait';
+import { formatUsageWaitBoardStatus, readAiLoopUsageResetMaxWaitHours } from './aiLoopUsageWait';
 import {
   isAgentCliPreference,
   USAGE_ORCHESTRATOR_DETAIL,
@@ -166,6 +167,7 @@ import {
   type BoardChangeEvent,
 } from './pro';
 import {
+  autoStartAiCardFromReady,
   buildDoabilityPrompt,
   buildTriagePrompt,
   formatTriageHandoffEntry,
@@ -1439,6 +1441,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
                 signal: loop.abortController.signal,
                 resolveTarget: resolveAllowedAgentCliTarget,
               }),
+              // Move Ready → Implement only after a CLI is chosen for this
+              // stage, so a usage/pace wait keeps the card in Ready.
+              admitImplementationFromReady: (cardId) =>
+                autoStartAiCardFromReady(store, cardId).then(() => undefined),
               onRanking: (lines: readonly string[]) => {
                 for (const line of lines) {
                   cliOutputChannel.info(line);
@@ -1463,6 +1469,27 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         onProgress: (message) => {
           reportLoopProgress(message);
           cliOutputChannel.info(message);
+        },
+        onUsageWait: (wait: AgentCliUsageWaitState | undefined, cardId: string) => {
+          // Board waiting pill: show while a usage/pace wait holds the card,
+          // clear when the wait ends (resume, decline, or cancel).
+          if (wait) {
+            BoardPanel.postCliRunStatusIfOpen({
+              cardId,
+              providerLabel: wait.providerLabel,
+              running: true,
+              waiting: true,
+              dispatchId: `wait:${cardId}`,
+              statusLine: formatUsageWaitBoardStatus(wait),
+            });
+            return;
+          }
+          BoardPanel.postCliRunStatusIfOpen({
+            cardId,
+            providerLabel: '',
+            running: false,
+            dispatchId: `wait:${cardId}`,
+          });
         },
         onSwitch: (record) => {
           void vscode.window.showInformationMessage(
@@ -1636,6 +1663,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
               verifyWithAi: readAiLoopVerifyCards(), requireIndependentEvidence: true,
               concurrency: concurrency.effective,
               ...(concurrencyNote ? { concurrencyNote } : {}),
+              ...(selectedTarget.kind === 'cli' && selectedTarget.orchestrated
+                ? { chooseCliBeforeImplement: true }
+                : {}),
             },
           );
         },

@@ -37,6 +37,7 @@ import {
   setDescription,
 } from '../../src/utils';
 import type { BoardState, Card } from '../../src/types';
+import { createWorkspaceAccessLock } from '../../src/workspaceAccessLock';
 import {
   AGENT_CLI_DEFAULT_MODEL,
   AGENT_CLI_LAUNCH_AUTHORITY,
@@ -1799,6 +1800,66 @@ suite('handoff independent acceptance gate', () => {
     assert.equal(result.completed, false);
     assert.equal(result.failure, 'outcome-unverified');
     assert.doesNotMatch(board.card(cardId).activity ?? '', /independent verification receipt/);
+  });
+
+  test('host checks wait until no other agent is editing the workspace', async () => {
+    const { state, cardId } = boardWithCard();
+    const board = fakeStore(state);
+    const lock = createWorkspaceAccessLock();
+    const otherAgent = await lock.acquire('shared', new AbortController().signal);
+    let checksRan = false;
+    const run = runAgentCliCardHandoff({
+      kind: 'implementation', target: target('copilot'), cardId, prompt: 'implement task',
+      cwd: 'E:\\workspace', store: board.store, signal: new AbortController().signal,
+    }, {
+      ...handoffOptions(async () => {
+        board.mutate((current) => appendActivity(current, cardId, 'STATUS: DONE'));
+        return successfulProcess();
+      }),
+      workspaceLock: lock,
+      outcomeEvidenceFactory: async (input) => {
+        const checker = await fakeOutcomeEvidence(input);
+        return { verify: async () => { checksRan = true; return checker.verify(); } };
+      },
+    });
+    for (let i = 0; i < 20 && !/verification waiting/.test(board.card(cardId).activity ?? ''); i += 1) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    assert.match(board.card(cardId).activity ?? '', /MWNN independent verification waiting/);
+    assert.equal(checksRan, false);
+    otherAgent!();
+    const result = await run;
+    assert.equal(checksRan, true);
+    assert.equal(result.completed, true);
+  });
+
+  test('Stop while host checks wait for the workspace ends without running them', async () => {
+    const { state, cardId } = boardWithCard();
+    const board = fakeStore(state);
+    const lock = createWorkspaceAccessLock();
+    const otherAgent = await lock.acquire('shared', new AbortController().signal);
+    const stop = new AbortController();
+    let checksRan = false;
+    const run = runAgentCliCardHandoff({
+      kind: 'implementation', target: target('copilot'), cardId, prompt: 'implement task',
+      cwd: 'E:\\workspace', store: board.store, signal: stop.signal,
+    }, {
+      ...handoffOptions(async () => {
+        board.mutate((current) => appendActivity(current, cardId, 'STATUS: DONE'));
+        return successfulProcess();
+      }),
+      workspaceLock: lock,
+      outcomeEvidenceFactory: async () => ({ verify: async () => { checksRan = true; return { valid: false, reason: 'unexpected' }; } }),
+    });
+    for (let i = 0; i < 20 && !/verification waiting/.test(board.card(cardId).activity ?? ''); i += 1) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    stop.abort();
+    const result = await run;
+    assert.equal(checksRan, false);
+    assert.equal(result.completed, false);
+    assert.equal(result.cancelled, true);
+    otherAgent!();
   });
 
   test('a new blocker during host checks prevents accepting a previous DONE', async () => {

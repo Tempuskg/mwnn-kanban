@@ -341,6 +341,40 @@ suite('board loop planning', () => {
     assert.equal(planLoopAction(state, launching, { slots: 1, busyCardIds: new Set([first]) }), undefined);
   });
 
+  test('orchestrated admission dispatches from Ready instead of advancing first', () => {
+    let { state, cardId: first } = boardWithCard(FULL_COLUMNS, 1, 'First', { kind: 'ai' });
+    state = addCard(state, state.columns[1]!.id, 'Second');
+    const second = state.columns[1]!.cards[1]!.id;
+    state = setDescription(state, second, 'Defined');
+    state = setAssignee(state, second, { kind: 'ai' });
+    const session = createLoopSession();
+    const options = { chooseCliBeforeImplement: true };
+
+    const admit = planLoopAction(state, session, options);
+    assert.equal(admit?.kind, 'dispatch');
+    assert.equal(admit?.card.id, first);
+    assert.equal(admit?.kind === 'dispatch' ? admit.column.role : undefined, 'ready');
+
+    // While the Ready dispatch holds the slot, no other card is pulled in.
+    assert.equal(
+      planLoopAction(state, session, { ...options, busyCardIds: new Set([first]) }),
+      undefined,
+    );
+
+    // A second slot may start another Ready dispatch; neither advances first.
+    const parallel = planLoopAction(state, session, { ...options, slots: 2, busyCardIds: new Set([first]) });
+    assert.equal(parallel?.kind, 'dispatch');
+    assert.equal(parallel?.card.id, second);
+  });
+
+  test('fixed-CLI admission still advances Ready into Implement before dispatch', () => {
+    const { state, cardId } = boardWithCard(FULL_COLUMNS, 1, 'Ready task', { kind: 'ai' });
+    const action = planLoopAction(state, createLoopSession());
+    assert.equal(action?.kind, 'advance');
+    assert.equal(action?.card.id, cardId);
+    assert.equal(action?.kind === 'advance' ? action.toColumn.role : undefined, 'in-progress');
+  });
+
   test('selects AI-assigned cards and never human-assigned ones', () => {
     let { state, cardId } = boardWithCard([...FULL_COLUMNS], 1, 'AI task', { kind: 'ai' });
     const humanColumnId = state.columns[1]!.id;

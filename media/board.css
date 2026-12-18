@@ -474,6 +474,17 @@ body {
   animation: card-chip-running-pulse 1.2s ease-in-out infinite;
 }
 
+/* Usage-reset / behind-pace wait: same pill layout, amber cue, slower pulse. */
+.card-chip-waiting {
+  background: color-mix(in srgb, var(--vscode-editorWarning-foreground, #cca700) 16%, transparent);
+  border-color: color-mix(in srgb, var(--vscode-editorWarning-foreground, #cca700) 40%, transparent);
+  color: var(--vscode-editorWarning-foreground, #cca700);
+}
+
+.card-chip-waiting::before {
+  animation-duration: 2.4s;
+}
+
 /* The running pill and command preview wrap onto their own row and span the
    full card width, below the body and the action buttons. */
 .card-run {

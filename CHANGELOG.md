@@ -5,6 +5,16 @@ All notable changes to MWNN Kanban are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.0.29] - 2026-12-18
+
+### Changed
+- AI loop with the Usage Orchestrator now chooses a CLI before moving a Ready card into In Progress. While no CLI qualifies (a usage-reset or behind-pace wait), the card stays in Ready with an Activity note, and a declined wait leaves it in Ready when the loop pauses. Fixed-CLI runs move and dispatch cards as before.
+- During a usage-reset or behind-pace wait, the card gets a new Activity entry when the wait changes: a different CLI, a new reset or predicted time, a switch between a predicted wait and 30-minute rechecks, or less than an hour left in the wait budget. Rechecks with no change add nothing. The card on the board shows an amber "<CLI> waiting" pill with the next check time until the wait ends.
+- A failed independent check now records the command and the last 20 lines of its output on the card, so the cause is visible without opening the output channel.
+
+### Fixed
+- Parallel AI loop slots no longer run independent checks (build, tests, lint) against another agent's half-finished edits. Checks wait until no agent is working in the workspace, and no new agent starts until they finish; the card notes the wait. When the workspace changed after a card's checks passed, the checks are run again before the card is moved instead of rejecting the move.
+
 ## [1.0.28] - 2026-12-18
 
 ### Fixed

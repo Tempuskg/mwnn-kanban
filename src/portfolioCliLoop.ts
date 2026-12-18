@@ -4,7 +4,17 @@ import { createAgentCliFallbackRunner, type AgentCliFallbackDeps } from './agent
 import { createAiLoopBudget, formatAiLoopBudgetStopEntry, formatAiLoopBudgetStopMessage, formatAiLoopBudgetTally } from './aiLoopBudget';
 import { createAiLoopPauseGate } from './aiLoopPause';
 import { createAgentCliLaunchScope } from './agentCliLaunchGate';
-import { createLoopSession, planLoopAction, pruneLoopSession, isVerifyColumn, runBoardLoop, buildTriagePrompt, type LoopSession, type LoopOptions } from './boardLoop';
+import {
+  autoStartAiCardFromReady,
+  createLoopSession,
+  planLoopAction,
+  pruneLoopSession,
+  isVerifyColumn,
+  runBoardLoop,
+  buildTriagePrompt,
+  type LoopSession,
+  type LoopOptions,
+} from './boardLoop';
 import { buildCardDefinitionPrompt, buildCardHandoffPrompt, buildCardVerificationPrompt } from './aiCards';
 import type { BoardStore } from './boardStore';
 import type { Card } from './types';
@@ -54,7 +64,10 @@ function createSession(deps: PortfolioCliLoopDeps, fallback: FallbackOptions, re
   const gate = createAiLoopPauseGate();
   const cap = deps.maxDispatches();
   const budget = createAiLoopBudget(cap === undefined ? {} : { maxDispatches: cap });
-  const options = deps.options();
+  const options: LoopOptions = {
+    ...deps.options(),
+    ...(fallback.orchestrator ? { chooseCliBeforeImplement: true } : {}),
+  };
   const worker = deps.createDurableWorker?.();
   // Launch scope: one id for this session; a durable card run keeps its own id
   // across sessions, so recovery never replenishes that card's stage launches.
@@ -92,6 +105,12 @@ function createSession(deps: PortfolioCliLoopDeps, fallback: FallbackOptions, re
     signal: abort.signal,
     waitBeforeDispatch: () => gate.waitWhilePaused(),
     isCancelled: stopped,
+    ...(fallback.orchestrator
+      ? {
+          admitImplementationFromReady: (cardId: string) =>
+            autoStartAiCardFromReady(current().store, cardId).then(() => undefined),
+        }
+      : {}),
     onProgress: (message) => {
       fallback.onProgress?.(message);
       emit(message);

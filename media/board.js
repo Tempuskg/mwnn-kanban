@@ -274,7 +274,7 @@
    * retry or provider switch never inherits the earlier dispatch's model.
    * Returns null when no run remains for the card.
    * @param {object | undefined} previous
-   * @param {{ providerLabel: string, running: boolean, statusLine?: string, stoppable?: boolean, dispatchId?: string, requestedModel?: string, actualModel?: string, thinkingLevel?: string }} message
+   * @param {{ providerLabel: string, running: boolean, statusLine?: string, waiting?: boolean, stoppable?: boolean, dispatchId?: string, requestedModel?: string, actualModel?: string, thinkingLevel?: string }} message
    */
   function nextCliRunStatus(previous, message) {
     if (!message.running) {
@@ -289,6 +289,7 @@
       providerLabel: message.providerLabel,
       statusLine: message.statusLine || '',
       stoppable: message.stoppable === true,
+      ...(message.waiting === true ? { waiting: true } : {}),
       ...(message.dispatchId ? { dispatchId: message.dispatchId } : {}),
       ...(requestedModel ? { requestedModel } : {}),
       ...(actualModel ? { actualModel } : {}),
@@ -297,14 +298,24 @@
   }
 
   /**
-   * What the running pill shows: the CLI, plus the model and thinking level
-   * when known. An actual model confirmed by the CLI replaces the requested one;
-   * with neither, no model is shown. The thinking level is always the one passed
-   * to the CLI, since no CLI confirms it. The full text goes on the title and
-   * aria-label so long names can be ellipsized in the compact pill.
-   * @param {{ providerLabel: string, requestedModel?: string, actualModel?: string, thinkingLevel?: string }} cliRun
+   * What the running/waiting pill shows: the CLI, plus the model and thinking
+   * level when known. An actual model confirmed by the CLI replaces the
+   * requested one; with neither, no model is shown. The thinking level is
+   * always the one passed to the CLI, since no CLI confirms it. A usage or
+   * pace wait uses a waiting label and skips model/thinking. The full text
+   * goes on the title and aria-label so long names can be ellipsized.
+   * @param {{ providerLabel: string, waiting?: boolean, requestedModel?: string, actualModel?: string, thinkingLevel?: string }} cliRun
    */
   function cliRunPillView(cliRun) {
+    if (cliRun.waiting) {
+      const label = cliRun.providerLabel
+        ? `${cliRun.providerLabel} waiting`
+        : 'Waiting';
+      const title = cliRun.providerLabel
+        ? `AI loop is waiting on ${cliRun.providerLabel} for this card`
+        : 'AI loop is waiting for this card';
+      return { label, model: '', confirmed: false, thinkingLevel: '', title, waiting: true };
+    }
     const model = cliRun.actualModel || cliRun.requestedModel || '';
     const confirmed = Boolean(cliRun.actualModel);
     const thinkingLevel = cliRun.thinkingLevel || '';
@@ -315,7 +326,7 @@
         ? `${base} on model ${model} (confirmed by the CLI)`
         : `${base} on requested model ${model} (not yet confirmed by the CLI)`;
     const title = thinkingLevel ? `${withModel} at thinking level ${thinkingLevel}` : withModel;
-    return { label: `${cliRun.providerLabel} running`, model, confirmed, thinkingLevel, title };
+    return { label: `${cliRun.providerLabel} running`, model, confirmed, thinkingLevel, title, waiting: false };
   }
 
   /**
@@ -506,7 +517,7 @@
   });
 
   /**
-   * @param {{ cardId: string, providerLabel: string, running: boolean, statusLine?: string, stoppable?: boolean, dispatchId?: string, requestedModel?: string, actualModel?: string, thinkingLevel?: string }} message
+   * @param {{ cardId: string, providerLabel: string, running: boolean, statusLine?: string, waiting?: boolean, stoppable?: boolean, dispatchId?: string, requestedModel?: string, actualModel?: string, thinkingLevel?: string }} message
    */
   function applyCliRunStatus(message) {
     const previous = cliRunStatuses.get(message.cardId);
@@ -523,8 +534,9 @@
 
     // Status-line updates arrive continuously while a CLI runs; patch the
     // ticker in place and re-render only when the pill itself changes (it
-    // appears/disappears, or its stop button, dispatch, or model changes).
+    // appears/disappears, or its stop button, dispatch, waiting, or model changes).
     if (message.running && wasRunning && next && previous.stoppable === next.stoppable
+      && previous.waiting === next.waiting
       && previous.dispatchId === next.dispatchId
       && previous.providerLabel === next.providerLabel
       && previous.requestedModel === next.requestedModel
@@ -1117,7 +1129,10 @@
     if (cliRun && run) {
       run.className = 'card-run';
       const pill = cliRunPillView(cliRun);
-      const chip = renderChip(pill.label, 'card-chip-running');
+      const chip = renderChip(
+        pill.label,
+        pill.waiting ? 'card-chip-running card-chip-waiting' : 'card-chip-running',
+      );
       if (pill.model) {
         const model = document.createElement('span');
         model.className = pill.confirmed
@@ -1136,7 +1151,7 @@
       chip.setAttribute('aria-label', pill.title);
       const ticker = document.createElement('div');
       ticker.className = 'card-cli-status';
-      ticker.textContent = cliRun.statusLine || 'Starting…';
+      ticker.textContent = cliRun.statusLine || (pill.waiting ? 'Waiting…' : 'Starting…');
       ticker.title = cliRun.statusLine || '';
       run.append(chip, ticker);
     }

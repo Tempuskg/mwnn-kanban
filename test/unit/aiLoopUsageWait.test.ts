@@ -21,11 +21,18 @@ import {
   DEFAULT_AI_LOOP_USAGE_RESET_MAX_WAIT_HOURS,
   USAGE_RECHECK_INTERVAL_MS,
   USAGE_RESET_GRACE_MS,
+  USAGE_WAIT_BUDGET_NOTICE_MS,
   USAGE_WAIT_TICK_MS,
+  formatPaceWaitStartEntry,
+  formatPaceWaitUpdateEntry,
+  formatUsageWaitStartEntry,
+  formatUsageWaitUpdateEntry,
+  paceWaitPlanChanged,
   planPaceWait,
   planUsageWait,
   readAiLoopUsageResetMaxWaitHours,
   selectRecoveredCli,
+  usageWaitPlanChanged,
   usageWaitProviderLabel,
 } from '../../src/aiLoopUsageWait';
 import {
@@ -475,9 +482,159 @@ suite('AI loop usage reset wait: fallback runner', () => {
 
       assert.ok(outcome.kind === 'ran' && outcome.result.completed, model);
       const waiting = waits.find((wait) => wait !== undefined);
-      assert.deepEqual(waiting, { providerLabel: label, resetsAt: reset }, model);
+      assert.equal(waiting?.providerLabel, label, model);
+      assert.equal(waiting?.resetsAt, reset, model);
+      assert.equal(typeof waiting?.nextCheckAt, 'number', model);
       assert.ok(waits.some((wait) => wait === undefined), `cleared after resume (${model})`);
     }
+  });
+});
+
+suite('usage/pace wait re-check Activity', () => {
+  test('usageWaitPlanChanged is true for CLI, reset time, kind, or budget drop below an hour', () => {
+    const resetA = {
+      kind: 'reset' as const,
+      provider: 'codex' as const,
+      resetsAt: START + 2 * HOUR,
+      until: START + 2 * HOUR + USAGE_RESET_GRACE_MS,
+    };
+    const resetB = { ...resetA, provider: 'claude-code' as const };
+    const resetC = { ...resetA, resetsAt: START + 3 * HOUR, until: START + 3 * HOUR + USAGE_RESET_GRACE_MS };
+    const recheck = {
+      kind: 'recheck' as const,
+      providers: ['codex' as const],
+      until: START + USAGE_RECHECK_INTERVAL_MS,
+    };
+    assert.equal(usageWaitPlanChanged(resetA, resetA, 3 * HOUR, 3 * HOUR - 1), false);
+    assert.equal(usageWaitPlanChanged(resetA, resetB, 3 * HOUR, 3 * HOUR), true);
+    assert.equal(usageWaitPlanChanged(resetA, resetC, 3 * HOUR, 3 * HOUR), true);
+    assert.equal(usageWaitPlanChanged(resetA, recheck, 3 * HOUR, 3 * HOUR), true);
+    assert.equal(
+      usageWaitPlanChanged(resetA, resetA, USAGE_WAIT_BUDGET_NOTICE_MS, USAGE_WAIT_BUDGET_NOTICE_MS - 1),
+      true,
+    );
+    // Same recheck providers with only `until` advanced: no Activity.
+    const later = { ...recheck, until: recheck.until + USAGE_RECHECK_INTERVAL_MS };
+    assert.equal(usageWaitPlanChanged(recheck, later, 4 * HOUR, 4 * HOUR - USAGE_RECHECK_INTERVAL_MS), false);
+  });
+
+  test('paceWaitPlanChanged is true for CLI, predicted time, kind, or budget drop below an hour', () => {
+    const paceA = {
+      kind: 'pace' as const,
+      provider: 'codex' as const,
+      predictedBehindAt: START + HOUR,
+      until: START + HOUR + USAGE_RESET_GRACE_MS,
+    };
+    const paceB = { ...paceA, predictedBehindAt: START + 2 * HOUR, until: START + 2 * HOUR + USAGE_RESET_GRACE_MS };
+    const recheck = { kind: 'recheck' as const, until: START + USAGE_RECHECK_INTERVAL_MS };
+    assert.equal(paceWaitPlanChanged(paceA, paceA, 3 * HOUR, 3 * HOUR - 1), false);
+    assert.equal(paceWaitPlanChanged(paceA, paceB, 3 * HOUR, 3 * HOUR), true);
+    assert.equal(paceWaitPlanChanged(paceA, recheck, 3 * HOUR, 3 * HOUR), true);
+    assert.equal(
+      paceWaitPlanChanged(paceA, paceA, USAGE_WAIT_BUDGET_NOTICE_MS, USAGE_WAIT_BUDGET_NOTICE_MS - 1),
+      true,
+    );
+    const later = { ...recheck, until: recheck.until + USAGE_RECHECK_INTERVAL_MS };
+    assert.equal(paceWaitPlanChanged(recheck, later, 4 * HOUR, 4 * HOUR - USAGE_RECHECK_INTERVAL_MS), false);
+  });
+
+  test('update formatters name the new plan and next check; start/resume text is unchanged', () => {
+    const start = formatUsageWaitStartEntry({
+      at: new Date(START),
+      kind: 'implementation',
+      exhausted: 'claude-code',
+      detail: 'usage limit',
+      plan: {
+        kind: 'reset',
+        provider: 'claude-code',
+        resetsAt: START + 2 * HOUR,
+        until: START + 2 * HOUR + USAGE_RESET_GRACE_MS,
+      },
+      maxWaitHours: 6,
+    });
+    assert.match(start, /AI loop waiting for a usage limit reset/);
+    assert.match(start, /The card was not advanced/);
+
+    const update = formatUsageWaitUpdateEntry({
+      at: new Date(START + HOUR),
+      kind: 'implementation',
+      plan: {
+        kind: 'recheck',
+        providers: ['claude-code'],
+        until: START + HOUR + USAGE_RECHECK_INTERVAL_MS,
+      },
+      remainingMs: 50 * 60_000,
+    });
+    assert.match(update, /AI loop still waiting for a usage limit reset/);
+    assert.match(update, /Next check:/);
+    assert.match(update, /rechecking every 30 minutes/);
+    assert.ok(!update.includes('The card was not advanced'));
+
+    const paceStart = formatPaceWaitStartEntry({
+      at: new Date(START),
+      kind: 'implementation',
+      predictions: [{ provider: 'codex', reason: 'ahead of pace', predictedBehindAtMs: START + HOUR }],
+      plan: {
+        kind: 'pace',
+        provider: 'codex',
+        predictedBehindAt: START + HOUR,
+        until: START + HOUR + USAGE_RESET_GRACE_MS,
+      },
+      maxWaitHours: 6,
+    });
+    assert.match(paceStart, /AI loop waiting for an AI CLI to fall behind pace/);
+
+    const paceUpdate = formatPaceWaitUpdateEntry({
+      at: new Date(START + 30 * 60_000),
+      kind: 'implementation',
+      plan: {
+        kind: 'pace',
+        provider: 'claude-code',
+        predictedBehindAt: START + 90 * 60_000,
+        until: START + 90 * 60_000 + USAGE_RESET_GRACE_MS,
+      },
+      remainingMs: 4 * HOUR,
+    });
+    assert.match(paceUpdate, /AI loop still waiting for an AI CLI to fall behind pace/);
+    assert.match(paceUpdate, /Claude Code CLI/);
+    assert.match(paceUpdate, /Next check:/);
+  });
+
+  test('unchanged usage rechecks write nothing; a plan change appends one update entry', async () => {
+    // Unknown reset for an hour of 30-minute rechecks, then allowance returns.
+    // Only the start entry (and resume) should appear — not one entry per recheck.
+    const h = harness({
+      behaviour: (_provider, dispatch) => (dispatch === 0 ? 'fail' : 'done'),
+      probe: (provider, now) => (now - START >= HOUR ? left(provider, 20) : unknownUsage(provider, 'usage unavailable')),
+    });
+    const outcome = await h.run(h.deps());
+    assert.ok(outcome.kind === 'ran' && outcome.result.completed);
+    const activity = h.activity();
+    assert.equal(activity.split('AI loop waiting for a usage limit reset').length - 1, 1);
+    assert.equal(activity.split('AI loop still waiting for a usage limit reset').length - 1, 0);
+    assert.ok(activity.includes('AI loop resumed after a usage limit reset'));
+  });
+
+  test('a mid-wait plan change (recheck → known reset) appends one still-waiting Activity entry', async () => {
+    const reset = START + HOUR;
+    const h = harness({
+      behaviour: (_provider, dispatch) => (dispatch === 0 ? 'fail' : 'done'),
+      probe: (provider, now) => {
+        // First wait is an unknown recheck; after 30 minutes the CLI reports a reset.
+        if (now - START < USAGE_RECHECK_INTERVAL_MS) {
+          return unknownUsage(provider, 'usage unavailable');
+        }
+        return now < reset ? spent(provider, reset) : left(provider);
+      },
+      maxWaitHours: 6,
+    });
+    const outcome = await h.run(h.deps());
+    assert.ok(outcome.kind === 'ran' && outcome.result.completed);
+    const activity = h.activity();
+    assert.ok(activity.includes('AI loop waiting for a usage limit reset'));
+    assert.equal(activity.split('AI loop still waiting for a usage limit reset').length - 1, 1);
+    assert.match(activity, /Next check:/);
+    assert.match(activity, new RegExp(new Date(reset).toISOString()));
   });
 });
 

@@ -59,6 +59,11 @@ import { cardNeedsDefinition } from './cardDefinition';
 import { parseVerificationVerdict } from './cardVerification';
 import type { BoardState, Card } from './types';
 import { cardPreferredModelFor, cardThinkingLevelFor } from './utils';
+import {
+  withWorkspaceAccess,
+  workspaceAccessLockFor,
+  type WorkspaceAccessLock,
+} from './workspaceAccessLock';
 
 // The provider identity lives in its own module so the model catalog can depend
 // on it without importing the spawn machinery; re-exported here so callers keep
@@ -1542,6 +1547,20 @@ export interface AgentCliCardHandoffOptions {
   /** Forwarded to the process runner so callers can surface live CLI output. */
   readonly observer?: AgentCliProcessObserver;
   readonly platform?: NodeJS.Platform;
+  /**
+   * Shared by every hand-off in one working tree: the agent process holds it
+   * shared, independent checks hold it exclusively. Defaults to the
+   * process-wide lock for `cwd`.
+   */
+  readonly workspaceLock?: WorkspaceAccessLock;
+}
+
+/** Written to the card when its checks must wait for other agents in the workspace. */
+export function formatWorkspaceCheckWaitEntry(timestamp: Date): string {
+  return [
+    `### ${timestamp.toISOString()} - MWNN independent verification waiting`,
+    'Another agent is still working in this workspace. The checks start once it finishes, so they do not run against its unfinished edits; no new agent starts meanwhile.',
+  ].join('\n');
 }
 
 /**
@@ -1567,6 +1586,7 @@ export async function runAgentCliCardHandoff(
   }
   const runProcess = options.runProcess ?? runAgentCliProcess;
   const now = options.now ?? (() => new Date());
+  const workspaceLock = options.workspaceLock ?? workspaceAccessLockFor(handoff.cwd);
   const before = findCard(await handoff.store.reload(), handoff.cardId);
   if (!before) {
     return {
@@ -1595,7 +1615,7 @@ export async function runAgentCliCardHandoff(
   }
   if (outcomeSession && (handoff.kind === 'implementation' || handoff.kind === 'verification')
     && isStuckOnVerificationProfile(before, handoff.kind, requirementsDigest(before))) {
-    return recheckStuckOutcome(handoff, handoff.kind, outcomeSession, now);
+    return recheckStuckOutcome(handoff, handoff.kind, outcomeSession, now, workspaceLock);
   }
   // Resolved per dispatch from the card as it is on disk right now, against the
   // provider running *this* attempt, and for *this* handoff's stage. A model
@@ -1807,11 +1827,14 @@ export async function runAgentCliCardHandoff(
   let processRunnerError: unknown;
   let processRunnerThrew = false;
   try {
-    processResult = await runProcess(
+    // Shared hold: other agents may run alongside, but no independent check
+    // runs while this agent can still be editing the working tree.
+    const held = await withWorkspaceAccess(workspaceLock, 'shared', handoff.signal, () => runProcess(
       prepared.invocation,
       handoff.signal,
       observer,
-    );
+    ));
+    processResult = held?.value ?? emptyProcessResult(false, true);
   } catch (error) {
     processRunnerThrew = true;
     processRunnerError = error;
@@ -1961,7 +1984,9 @@ export async function runAgentCliCardHandoff(
   if (requestsAcceptance) {
     await handoff.store.appendActivity(handoff.cardId,
       `### ${now().toISOString()} - MWNN independent verification started`);
-    const outcome = await outcomeSession?.verify();
+    const outcome = outcomeSession
+      ? await verifyExclusively(handoff, outcomeSession, workspaceLock, now)
+      : undefined;
     if (!outcome?.valid) {
       const reason = outcome?.reason ?? 'Independent outcome evidence is unavailable.';
       await handoff.store.appendActivity(handoff.cardId,
@@ -1979,7 +2004,7 @@ export async function runAgentCliCardHandoff(
       return withDiscovery(withModel({ completed: false, cancelled: false,
         activityBaseline, failure: 'outcome-unverified', reason }));
     }
-    revalidateOutcome = createOutcomeRevalidator(handoff, handoff.kind, outcomeSession, activityBaseline);
+    revalidateOutcome = createOutcomeRevalidator(handoff, handoff.kind, outcomeSession, activityBaseline, workspaceLock);
     await handoff.store.appendActivity(handoff.cardId, formatOutcomeReceiptEntry(outcome, now()));
   }
   const baseResult = { completed: true, cancelled: false, activityBaseline,
@@ -1997,15 +2022,44 @@ function withRequirementsDigest(reason: string, card: Card): string {
     : reason;
 }
 
+/**
+ * Run the independent checks with the workspace to themselves: wait for every
+ * agent already editing it to finish, and hold off new ones until done.
+ */
+async function verifyExclusively(
+  handoff: AgentCliCardHandoff,
+  session: OutcomeEvidenceSession,
+  workspaceLock: WorkspaceAccessLock,
+  now: () => Date,
+): Promise<OutcomeEvidenceResult> {
+  let waitNote: Promise<unknown> | undefined;
+  const held = await withWorkspaceAccess(workspaceLock, 'exclusive', handoff.signal, async () => {
+    // The note is written while the hold is awaited; it lands before the checks start.
+    await waitNote;
+    return session.verify();
+  }, () => {
+    waitNote = appendIfCardExists(handoff.store, handoff.cardId, formatWorkspaceCheckWaitEntry(now()))
+      .catch(() => undefined);
+  });
+  await waitNote;
+  return held?.value ?? { valid: false, reason: 'Independent verification was cancelled.' };
+}
+
 /** Live proof for a later board move: the receipt and the completion marker must both still hold. */
 function createOutcomeRevalidator(
   handoff: AgentCliCardHandoff,
   kind: AgentCliHandoffKind,
   session: OutcomeEvidenceSession | undefined,
   activityBaseline: number,
+  workspaceLock: WorkspaceAccessLock,
 ): () => Promise<boolean> {
   return async () => {
-    if (!await session?.revalidate?.()) { return false; }
+    // Exclusive, so no agent edits the tree between this check and the move,
+    // and a re-run of stale checks never sees another agent's partial edits.
+    const revalidate = session?.revalidate?.bind(session);
+    if (!revalidate) { return false; }
+    const held = await withWorkspaceAccess(workspaceLock, 'exclusive', handoff.signal, revalidate);
+    if (held?.value !== true) { return false; }
     const latest = findCard(await handoff.store.reload(), handoff.cardId);
     if (!latest) { return false; }
     if (kind === 'verification') {
@@ -2049,6 +2103,7 @@ async function recheckStuckOutcome(
   kind: 'implementation' | 'verification',
   session: OutcomeEvidenceSession,
   now: () => Date,
+  workspaceLock: WorkspaceAccessLock,
 ): Promise<AgentCliCardHandoffResult> {
   await handoff.store.appendActivity(handoff.cardId, [
     `### ${now().toISOString()} - ${RECHECK_LABEL} started`,
@@ -2056,7 +2111,7 @@ async function recheckStuckOutcome(
   ].join('\n'));
   const before = findCard(await handoff.store.reload(), handoff.cardId);
   const activityBaseline = (before?.activity ?? '').length;
-  const outcome = await session.verify();
+  const outcome = await verifyExclusively(handoff, session, workspaceLock, now);
   if (!outcome.valid) {
     await appendIfCardExists(handoff.store, handoff.cardId,
       formatAgentCliFailureEntry(RECHECK_LABEL, kind, before ? withRequirementsDigest(outcome.reason, before) : outcome.reason, now()));
@@ -2070,7 +2125,7 @@ async function recheckStuckOutcome(
     `The independent checks passed, so the earlier ${kind === 'implementation' ? 'STATUS: DONE report' : 'VERIFY: PASS verdict'} is accepted.`,
     kind === 'implementation' ? 'STATUS: DONE' : 'VERIFY: PASS',
   ].join('\n'));
-  const revalidateOutcome = createOutcomeRevalidator(handoff, kind, session, activityBaseline);
+  const revalidateOutcome = createOutcomeRevalidator(handoff, kind, session, activityBaseline, workspaceLock);
   return { completed: true, cancelled: false, activityBaseline, revalidateOutcome,
     ...(kind === 'implementation' ? { terminalStatus: { kind: 'done' } as const } : {}) };
 }
