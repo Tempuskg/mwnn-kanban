@@ -5,6 +5,12 @@ All notable changes to MWNN Kanban are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.0.28] - 2026-12-18
+
+### Fixed
+- AI loop with the Usage Orchestrator and `mwnn-kanban.usageOrchestratorBehindPaceOnly` no longer waits indefinitely when every agent CLI is idle. Unused allowance now counts as behind pace: a usage window at 0% used, a window that has reset since it was last read, and Claude Code's idle session (`0% used` with no reset time). Before, an idle CLI could never qualify, and a reset window predicted a behind time in the past, so the loop re-checked silently until its maximum wait.
+- The AI loop no longer moves every eligible Ready card into In Progress at once. A card enters In Progress only when a parallel slot is free to run it and no card already there is waiting to be dispatched, so every In Progress card is either running or has an Activity note saying what it is waiting for.
+
 ## [1.0.26] - 2026-12-11
 
 ### Changed
