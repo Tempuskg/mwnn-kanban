@@ -950,8 +950,8 @@ const RULE_ORDER: Record<AgentCliRankRule, number> = {
 export interface RankAgentClisOptions {
   /**
    * When true, only CLIs behind on every known-length window are eligible.
-   * Unknown-usage CLIs are skipped (not drained). Relative order among the
-   * behind CLIs matches the ordinary ranking.
+   * Unknown-usage CLIs are skipped (not drained). An expired Cursor window
+   * can still inform pacing without supplying an upcoming reset.
    */
   readonly behindPaceOnly?: boolean;
 }
@@ -1002,8 +1002,15 @@ export function rankAgentClis(
       });
       continue;
     }
-    const snapshot = candidate.snapshot
+    const observed = candidate.snapshot
       ?? unknownUsage(provider, `${label} usage was not read.`);
+    const expiredCursorReset = (provider === 'cursor' || provider === 'cursor-other')
+      && observed.kind === 'reported' && observed.resetsAt !== undefined && observed.resetsAt <= now;
+    // In the normal order, drain the pool when its post-reset balance is
+    // unknown. Pace-only mode still evaluates the window as before.
+    const snapshot = expiredCursorReset && !behindPaceOnly
+      ? unknownUsage(provider, 'no fresh Cursor reading after the cached reset')
+      : observed;
     if (snapshot.kind === 'unknown') {
       if (behindPaceOnly) {
         const reason = `pace unknown (usage unknown: ${snapshot.reason})`;
@@ -1027,10 +1034,6 @@ export function rankAgentClis(
         continue;
       }
     }
-    // A Cursor cache can outlive its reset. Keep the pool eligible, including
-    // for a retry after exhaustion, but don't give an expired reset priority.
-    const expiredCursorReset = (provider === 'cursor' || provider === 'cursor-other')
-      && snapshot.resetsAt !== undefined && snapshot.resetsAt <= now;
     const rule = snapshot.resetsAt !== undefined && !expiredCursorReset
       ? 'soonest-reset'
       : 'most-remaining';
