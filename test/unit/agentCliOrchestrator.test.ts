@@ -174,12 +174,35 @@ suite('Usage Orchestrator choice', () => {
     assert.deepEqual(choice.ranking.ranked.map(({ provider, rule }) => [provider, rule]), [
       ['cursor-other', 'soonest-reset'],
       ['claude-code', 'soonest-reset'],
-      ['cursor', 'most-remaining'],
+      ['cursor', 'unknown-drain'],
     ]);
 
     // At the reset boundary, the Other Models reading is also no longer current.
     clock.now = START + HOUR;
     assert.equal(await chosenProvider(orchestrator), 'claude-code');
+  });
+
+  test('an expired 0% Cursor reading is unknown and can retry before no-reset reports', async () => {
+    const clock: Clock = { now: START };
+    const orchestrator = orchestratorWith(
+      ['codex', 'cursor'],
+      {
+        codex: { kind: 'reported', provider: 'codex', remainingPercent: 95 },
+        cursor: cursorPools(reportedPool(0, START + HOUR), reportedPool(0)),
+      },
+      clock,
+    );
+
+    assert.equal(await chosenProvider(orchestrator), 'codex', 'a fresh 0% pool must wait');
+    clock.now += HOUR;
+    const choice = await orchestrator.choose();
+    assert.deepEqual(choice.ranking.ranked.map(({ provider, rule }) => [provider, rule]), [
+      ['cursor', 'unknown-drain'],
+      ['codex', 'most-remaining'],
+    ]);
+    assert.equal(choice.kind === 'chosen' && choice.chosen.snapshot.kind, 'unknown');
+    orchestrator.markExhausted('cursor');
+    assert.equal(await chosenProvider(orchestrator), 'codex', 'a failed retry must not loop');
   });
 
   test('probes available CLIs concurrently and reuses snapshots only within the freshness window', async () => {
