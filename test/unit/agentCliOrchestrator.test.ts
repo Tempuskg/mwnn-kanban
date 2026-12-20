@@ -158,6 +158,30 @@ suite('Usage Orchestrator choice', () => {
     assert.equal(await chosenProvider(orchestrator), 'codex');
   });
 
+  test('expired Cursor cache resets do not outrank upcoming resets', async () => {
+    const clock: Clock = { now: START };
+    const orchestrator = orchestratorWith(
+      ['cursor', 'cursor-other', 'claude-code'],
+      {
+        cursor: cursorPools(reportedPool(78.9, START - 6 * 24 * HOUR), reportedPool(80, START + HOUR)),
+        'claude-code': { kind: 'reported', provider: 'claude-code', remainingPercent: 40, resetsAt: START + 2 * HOUR },
+      },
+      clock,
+    );
+
+    // The stale Auto pool must not beat either reported future reset.
+    const choice = await orchestrator.choose();
+    assert.deepEqual(choice.ranking.ranked.map(({ provider, rule }) => [provider, rule]), [
+      ['cursor-other', 'soonest-reset'],
+      ['claude-code', 'soonest-reset'],
+      ['cursor', 'most-remaining'],
+    ]);
+
+    // At the reset boundary, the Other Models reading is also no longer current.
+    clock.now = START + HOUR;
+    assert.equal(await chosenProvider(orchestrator), 'claude-code');
+  });
+
   test('probes available CLIs concurrently and reuses snapshots only within the freshness window', async () => {
     const clock: Clock = { now: START };
     const log: ProbeLog = { calls: [], active: 0, maxActive: 0 };
