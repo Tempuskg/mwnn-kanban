@@ -5,6 +5,9 @@ All notable changes to MWNN Kanban are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- The Usage Orchestrator no longer gives either Cursor usage pool priority based on a cached reset time that has already passed. The pool remains eligible for a retry.
+
 ## [1.0.29] - 2026-12-18
 
 ### Changed
