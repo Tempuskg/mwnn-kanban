@@ -1027,6 +1027,13 @@ export function rankAgentClis(
         continue;
       }
     }
+    // A Cursor cache can outlive its reset. Keep the pool eligible, including
+    // for a retry after exhaustion, but don't give an expired reset priority.
+    const expiredCursorReset = (provider === 'cursor' || provider === 'cursor-other')
+      && snapshot.resetsAt !== undefined && snapshot.resetsAt <= now;
+    const rule = snapshot.resetsAt !== undefined && !expiredCursorReset
+      ? 'soonest-reset'
+      : 'most-remaining';
     if (behindPaceOnly) {
       const pace = evaluateCliPace(paceWindowsFromSnapshot(snapshot, now), now);
       if (pace.status !== 'behind') {
@@ -1045,7 +1052,7 @@ export function rankAgentClis(
       }
       ranked.push({
         provider,
-        rule: snapshot.resetsAt !== undefined ? 'soonest-reset' : 'most-remaining',
+        rule,
         snapshot,
         paceVariancePoints: pace.variancePoints,
         paceElapsedPercent: pace.elapsedPercent,
@@ -1054,7 +1061,7 @@ export function rankAgentClis(
     }
     ranked.push({
       provider,
-      rule: snapshot.resetsAt !== undefined ? 'soonest-reset' : 'most-remaining',
+      rule,
       snapshot,
     });
   }
@@ -1097,9 +1104,13 @@ export function describeRankedAgentCli(entry: RankedAgentCli): string {
     return `${label}: usage unknown (${snapshot.reason}); drained until it stops accepting work.`;
   }
   const remaining = `${formatPercent(snapshot.remainingPercent)} remaining`;
-  return snapshot.resetsAt !== undefined
-    ? `${label}: ${remaining}, resets ${new Date(snapshot.resetsAt).toISOString()}.`
-    : `${label}: ${remaining}, no reset time reported.`;
+  if (snapshot.resetsAt === undefined) {
+    return `${label}: ${remaining}, no reset time reported.`;
+  }
+  const reset = new Date(snapshot.resetsAt).toISOString();
+  return entry.rule === 'most-remaining'
+    ? `${label}: last reported ${remaining}; cached reset ${reset} has passed.`
+    : `${label}: ${remaining}, resets ${reset}.`;
 }
 
 function formatPercent(value: number): string {
