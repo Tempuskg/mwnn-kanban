@@ -355,6 +355,9 @@ export function describeOrchestratorChoice(chosen: RankedAgentCli): string {
   if (chosen.rule === 'soonest-reset' && snapshot.resetsAt !== undefined) {
     return `${label} reports ${remaining} remaining, resetting ${new Date(snapshot.resetsAt).toISOString()} - the soonest reset among the CLIs with usage left, so it is spent before it is lost.${paceNote}`;
   }
+  if (snapshot.resetsAt !== undefined) {
+    return `${label} last reported ${remaining} remaining; its cached reset has passed, so it was ranked without reset priority.${paceNote}`;
+  }
   return `${label} reports ${remaining} remaining and no reset time - the most among the remaining CLIs.${paceNote}`;
 }
 

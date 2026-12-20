@@ -950,8 +950,8 @@ const RULE_ORDER: Record<AgentCliRankRule, number> = {
 export interface RankAgentClisOptions {
   /**
    * When true, only CLIs behind on every known-length window are eligible.
-   * Unknown-usage CLIs are skipped (not drained). Relative order among the
-   * behind CLIs matches the ordinary ranking.
+   * Unknown-usage CLIs are skipped (not drained). An expired Cursor window
+   * can still inform pacing without supplying an upcoming reset.
    */
   readonly behindPaceOnly?: boolean;
 }
@@ -1002,8 +1002,15 @@ export function rankAgentClis(
       });
       continue;
     }
-    const snapshot = candidate.snapshot
+    const observed = candidate.snapshot
       ?? unknownUsage(provider, `${label} usage was not read.`);
+    const expiredCursorReset = (provider === 'cursor' || provider === 'cursor-other')
+      && observed.kind === 'reported' && observed.resetsAt !== undefined && observed.resetsAt <= now;
+    // In the normal order, drain the pool when its post-reset balance is
+    // unknown. Pace-only mode still evaluates the window as before.
+    const snapshot = expiredCursorReset && !behindPaceOnly
+      ? unknownUsage(provider, 'no fresh Cursor reading after the cached reset')
+      : observed;
     if (snapshot.kind === 'unknown') {
       if (behindPaceOnly) {
         const reason = `pace unknown (usage unknown: ${snapshot.reason})`;
@@ -1027,6 +1034,9 @@ export function rankAgentClis(
         continue;
       }
     }
+    const rule = snapshot.resetsAt !== undefined && !expiredCursorReset
+      ? 'soonest-reset'
+      : 'most-remaining';
     if (behindPaceOnly) {
       const pace = evaluateCliPace(paceWindowsFromSnapshot(snapshot, now), now);
       if (pace.status !== 'behind') {
@@ -1045,7 +1055,7 @@ export function rankAgentClis(
       }
       ranked.push({
         provider,
-        rule: snapshot.resetsAt !== undefined ? 'soonest-reset' : 'most-remaining',
+        rule,
         snapshot,
         paceVariancePoints: pace.variancePoints,
         paceElapsedPercent: pace.elapsedPercent,
@@ -1054,7 +1064,7 @@ export function rankAgentClis(
     }
     ranked.push({
       provider,
-      rule: snapshot.resetsAt !== undefined ? 'soonest-reset' : 'most-remaining',
+      rule,
       snapshot,
     });
   }
@@ -1097,9 +1107,13 @@ export function describeRankedAgentCli(entry: RankedAgentCli): string {
     return `${label}: usage unknown (${snapshot.reason}); drained until it stops accepting work.`;
   }
   const remaining = `${formatPercent(snapshot.remainingPercent)} remaining`;
-  return snapshot.resetsAt !== undefined
-    ? `${label}: ${remaining}, resets ${new Date(snapshot.resetsAt).toISOString()}.`
-    : `${label}: ${remaining}, no reset time reported.`;
+  if (snapshot.resetsAt === undefined) {
+    return `${label}: ${remaining}, no reset time reported.`;
+  }
+  const reset = new Date(snapshot.resetsAt).toISOString();
+  return entry.rule === 'most-remaining'
+    ? `${label}: last reported ${remaining}; cached reset ${reset} has passed.`
+    : `${label}: ${remaining}, resets ${reset}.`;
 }
 
 function formatPercent(value: number): string {
