@@ -14,9 +14,9 @@ The finished **Populate Agent CLI Models and Thinking Levels** button is uncommi
 Commit the plan and mockups in `docs/agent-cli-models-redesign/` too, so those cards can read them. The mockups show real model choices per stage and this repo is public, so replace them first if that matters.
 
 ## Acceptance criteria
-- [ ] The Populate button change is committed, including its tests, README, CHANGELOG and wiki updates.
-- [ ] `docs/agent-cli-models-redesign/` and the redesign cards are committed.
-- [ ] `git status --short` lists none of these files.
+- [x] The Populate button change is committed, including its tests, README, CHANGELOG and wiki updates.
+- [x] `docs/agent-cli-models-redesign/` and the redesign cards are committed.
+- [x] `git status --short` lists none of these files.
 
 ## Activity
 ### 2026-12-27T15:19:34.245Z - Imported from plan
@@ -35,3 +35,12 @@ Opened an interview chat in Claude Code. Answers are recorded below as they are 
 ### 2026-12-27 - Mockup decision (user-reported)
 - Question: may the two mockups be committed as they are, in local commits on `main`, although the repository is public and they show real model choices?
 - Answer: "yes, commit the mockups as they are". Source: reported by the user in interview chat, 2026-12-27.
+
+### 2026-12-27 - Interview summary (verified evidence)
+- Criterion 1 met: `be2ad5b` holds the Populate change with its tests, README, CHANGELOG and wiki updates.
+- Criterion 2 met: `83dc03e` holds the plan, both mockups and all nine redesign cards.
+- Criterion 3 met: `git status --short` printed nothing after the commits. This closing entry is committed separately.
+- `.mwnn/README.md` was committed on its own in `0b0d8d4`.
+- No unresolved exceptions. Commits are local on `main` and not pushed. The card was not moved.
+
+STATUS: DONE
