@@ -77,6 +77,15 @@ button.remove-override:hover { background: var(--vscode-toolbar-hoverBackground,
 @media (max-width: 800px) {
   .list-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .list-heading { display: none; }
+  .list-row:not(.list-heading) {
+    grid-template-areas:
+      "cli count"
+      "model thinking";
+  }
+  .list-row:not(.list-heading) > :nth-child(1) { grid-area: cli; min-width: 0; }
+  .list-row:not(.list-heading) > :nth-child(2) { grid-area: model; min-width: 0; }
+  .list-row:not(.list-heading) > :nth-child(3) { grid-area: thinking; min-width: 0; }
+  .list-row:not(.list-heading) > :nth-child(4) { grid-area: count; min-width: 0; }
   .list-panel { grid-template-columns: minmax(0, 1fr); padding-left: 6px; margin-right: 0; }
 }
 ol { padding: 0; list-style: none; }
