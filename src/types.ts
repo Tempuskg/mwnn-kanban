@@ -22,6 +22,8 @@ export type AgentCliSettingsScope = 'workspace' | 'user';
 export type AgentCliPanelList = 'models' | 'thinkingLevels';
 export type AgentCliSettingsPanelMessage =
   | { readonly type: 'settingsReady' }
+  /** Runs the populate command, which writes only the User lists, so it carries no panel scope. */
+  | { readonly type: 'settingsPopulate' }
   | { readonly type: 'settingsScope'; readonly scope: AgentCliSettingsScope }
   | {
       readonly type: 'cliAccessEdit';
@@ -104,7 +106,7 @@ export function isAgentCliSettingsPanelMessage(value: unknown): value is AgentCl
     return false;
   }
   const message = value as Record<string, unknown>;
-  if (message['type'] === 'settingsReady') {
+  if (message['type'] === 'settingsReady' || message['type'] === 'settingsPopulate') {
     return true;
   }
   if (message['type'] === 'noExtraChargesEdit') {

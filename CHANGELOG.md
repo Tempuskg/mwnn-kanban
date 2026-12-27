@@ -5,6 +5,9 @@ All notable changes to MWNN Kanban are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- The Agent CLI Models panel has a **Populate Agent CLI Models and Thinking Levels** button above the model lists. It runs the existing command, with the same summary and Merge/Replace prompt, and the open panel then shows the saved lists.
+
 ## [1.0.31] - 2026-12-26
 
 ### Added

@@ -16,6 +16,8 @@ declare function acquireVsCodeApi(): { postMessage(message: AgentCliSettingsPane
 const host = acquireVsCodeApi();
 const root = document.getElementById('settings');
 let renderedScope: AgentCliSettingsScope | undefined;
+/** Disabling the focused button drops its focus while the host prompt is open; the next render restores it. */
+let refocusPopulate = false;
 
 function element<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag);
@@ -203,7 +205,8 @@ function render(current: AgentCliSettingsPanelState): void {
       .forEach((input) => drafts.set(input.id, input.value));
   }
   renderedScope = current.scope;
-  const focus = document.activeElement?.id;
+  const focus = document.activeElement?.id || (refocusPopulate ? 'populate' : '');
+  refocusPopulate = false;
   root.replaceChildren();
   root.append(element('h1', 'Agent CLI Models'));
   const scopeRow = element('div');
@@ -235,6 +238,12 @@ function render(current: AgentCliSettingsPanelState): void {
     element('h2', 'Models and thinking levels'),
     element('p', 'Saved to your User settings, so these lists apply to every project. The scope selected above does not affect them.'),
   );
+  const populate = button('Populate Agent CLI Models and Thinking Levels', () => {
+    refocusPopulate = true;
+    send({ type: 'settingsPopulate' });
+  });
+  populate.id = 'populate';
+  lists.append(populate);
   root.append(lists);
   const providers = element('div');
   providers.className = 'providers';

@@ -28,3 +28,7 @@ Pages touched: index.md, log.md, board-contract.md
 ## [2026-12-26] update | Board & Card-File Contract
 Noted that an unrecognized assignee is removed while the AI loop waits for a definition run (card-my4ogqqu-2).
 Pages touched: board-contract.md, log.md
+
+## [2026-12-27] update | Command UI Surfaces
+Recorded the populate button added to the Agent CLI Models panel and resolved the overlapping-commands note (card-my5z2r7o-2, mwnn-kanban-pro board).
+Pages touched: command-ui-surfaces.md, log.md

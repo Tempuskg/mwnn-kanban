@@ -44,6 +44,7 @@ export function registerAgentCliSettingsPanel(context: vscode.ExtensionContext):
       update: (key, value, scope) => configuration().update(
         key, value, scope === 'workspace' ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global,
       ),
+      executeCommand: (command) => vscode.commands.executeCommand(command),
       post: (state) => {
         if (ready) {
           void opened.webview.postMessage(state);

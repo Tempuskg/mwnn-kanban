@@ -44,6 +44,8 @@ export const AGENT_CLI_PANEL_SETTINGS = [
   'agentCliAllowedProviders', 'agentCliNoExtraChargesAcknowledged',
   'agentCliModels', 'agentCliThinkingLevels', 'agentCliStageModels', 'agentCliStageThinkingLevels',
 ] as const;
+/** The Command Palette command the panel's populate button runs. */
+export const AGENT_CLI_POPULATE_COMMAND = 'mwnn-kanban.populateAgentCliModels';
 export type AgentCliPanelSetting = (typeof AGENT_CLI_PANEL_SETTINGS)[number];
 
 export interface AgentCliSettingsInspection {
@@ -67,6 +69,8 @@ export interface AgentCliSettingsPanelDeps {
     value: AgentCliSettingsValue | boolean,
     scope: AgentCliSettingsScope,
   ) => PromiseLike<void>;
+  /** Runs a registered command; resolves when its whole flow, prompt included, has ended. */
+  readonly executeCommand: (command: string) => PromiseLike<unknown>;
   readonly post: (state: AgentCliSettingsPanelState) => void;
   readonly suggestions: readonly Pick<AgentCliSettingsPanelProvider,
     'id' | 'label' | 'suggestedModels' | 'suggestedThinkingLevels' | 'thinkingApplied'>[];
@@ -228,6 +232,17 @@ export function createAgentCliSettingsPanelController(deps: AgentCliSettingsPane
     }
     error = null;
     if (value.type === 'settingsReady') {
+      refresh();
+      return;
+    }
+    if (value.type === 'settingsPopulate') {
+      try {
+        await deps.executeCommand(AGENT_CLI_POPULATE_COMMAND);
+      } catch (cause) {
+        error = `Could not populate models and thinking levels: ${cause instanceof Error ? cause.message : String(cause)}`;
+      }
+      // Always re-post: a cancelled or up-to-date run changes no setting, and
+      // the webview keeps its controls locked until a state arrives.
       refresh();
       return;
     }

@@ -19,6 +19,8 @@ function fixture(
   let workspaceAvailable = workspace;
   let availableExecutableProviders = [...installed];
   let fail = false;
+  const commands: string[] = [];
+  let runCommand = async (): Promise<void> => undefined;
   const controller = createAgentCliSettingsPanelController({
     workspaceAvailable: () => workspaceAvailable,
     availableExecutableProviders: () => availableExecutableProviders,
@@ -28,6 +30,7 @@ function fixture(
       writes.push({ key, value, scope });
       settings[key] = { ...settings[key], [scope === 'workspace' ? 'workspaceValue' : 'globalValue']: value };
     },
+    executeCommand: (command) => { commands.push(command); return runCommand(); },
     post: (state) => { posted = state; },
     suggestions: [
       { id: 'codex', label: 'Codex', suggestedModels: ['bundled'], suggestedThinkingLevels: ['high', 'low'], thinkingApplied: true },
@@ -45,7 +48,8 @@ function fixture(
     assert.ok(posted);
     return posted;
   };
-  return { ...controller, settings, writes, state,
+  return { ...controller, settings, writes, commands, state,
+    onCommand: (run: () => Promise<void>) => { runCommand = run; },
     setWorkspace: (value: boolean) => { workspaceAvailable = value; },
     setInstalled: (value: readonly AgentCliExecutableProviderId[]) => {
       availableExecutableProviders = [...value];
@@ -193,6 +197,52 @@ suite('Agent CLI settings panel host bridge', () => {
     assert.equal(f.writes.length, 0);
     await f.handle(listEdit('add', 'user-only'));
     assert.deepEqual(f.writes[0], { key: 'agentCliModels', value: { codex: ['user-only'] }, scope: 'user' });
+  });
+
+  test('the populate action runs the existing command exactly once per activation', async () => {
+    for (const workspace of [true, false]) {
+      const f = fixture(workspace);
+      await f.handle({ type: 'settingsReady' });
+      assert.deepEqual(f.commands, []);
+      await f.handle({ type: 'settingsPopulate' });
+      assert.deepEqual(f.commands, ['mwnn-kanban.populateAgentCliModels']);
+      await f.handle({ type: 'settingsPopulate' });
+      assert.equal(f.commands.length, 2);
+      assert.deepEqual(f.writes, []);
+    }
+  });
+
+  test('the populate action re-posts saved lists and suggestions in the selected scope', async () => {
+    const f = fixture();
+    await f.handle({ type: 'settingsReady' });
+    f.onCommand(async () => {
+      f.settings.agentCliModels = { globalValue: { codex: ['pinned', 'found'] } };
+      f.settings.agentCliThinkingLevels = { globalValue: { codex: ['high'] } };
+    });
+    await f.handle({ type: 'settingsPopulate' });
+    assert.equal(f.state().scope, 'workspace');
+    const codex = f.state().providers.find((p) => p.id === 'codex');
+    assert.deepEqual(codex?.models, ['pinned', 'found']);
+    assert.deepEqual(codex?.thinkingLevels, ['high']);
+    const stage = f.state().stages.find((s) => s.provider === 'codex');
+    assert.deepEqual(stage?.suggestedModels, ['pinned', 'found']);
+    assert.deepEqual(stage?.suggestedThinkingLevels, ['high']);
+  });
+
+  test('the populate action posts a state after a no-op or a failure, so the panel unlocks', async () => {
+    const f = fixture();
+    await f.handle({ type: 'settingsReady' });
+    const before = f.state();
+    await f.handle({ type: 'settingsPopulate' });
+    assert.notEqual(f.state(), before);
+    assert.equal(f.state().error, null);
+    f.onCommand(async () => { throw new Error('discovery failed'); });
+    await f.handle({ type: 'settingsPopulate' });
+    assert.match(f.state().error ?? '', /discovery failed/);
+    f.onCommand(async () => undefined);
+    await f.handle({ type: 'settingsPopulate' });
+    assert.equal(f.state().error, null);
+    assert.equal(f.commands.length, 3);
   });
 
   test('add, make default and remove preserve ordering and other entries', async () => {
