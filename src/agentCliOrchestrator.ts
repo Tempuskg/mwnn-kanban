@@ -52,6 +52,11 @@ import {
   probeAgentCliUsage,
   type AgentCliUsageProbe,
 } from './agentCliUsageProbe';
+import {
+  applyAgentCliSpread,
+  type AgentCliInFlightLedger,
+  type AgentCliSpreadProvider,
+} from './agentCliSpread';
 import { type CursorUsagePoolId } from './cursorModelPool';
 
 /**
@@ -84,6 +89,17 @@ export interface AgentCliOrchestratorDeps {
    * every `choose` call. Run Card with AI leaves this false.
    */
   readonly behindPaceOnly?: boolean;
+  /**
+   * Concurrent AI loop runs only: the run's shared record of which CLI each
+   * running card uses. A choice for a card is recorded here synchronously, so
+   * a slot choosing next already counts it.
+   */
+  readonly inFlight?: AgentCliInFlightLedger;
+  /**
+   * Live read of the Pro spread provider (undefined without a Pro licence).
+   * Consulted with `inFlight` to move a run off a CLI other slots are using.
+   */
+  readonly spread?: () => AgentCliSpreadProvider | undefined;
   /** Test seams; default to the real resolution and probes. */
   readonly probe?: AgentCliUsageProbe;
   readonly resolveTarget?: (
@@ -103,6 +119,8 @@ export interface AgentCliOrchestratorChooseContext {
   readonly cursorModel?: string;
   /** @deprecated Pool selection uses the provider id; retained for call-site compat. */
   readonly cursorProductDefault?: string;
+  /** The card being placed; its own earlier run is not counted as in flight. */
+  readonly cardId?: string;
 }
 
 export type AgentCliOrchestratorDecision =
@@ -111,6 +129,8 @@ export type AgentCliOrchestratorDecision =
       readonly target: AgentCliTarget;
       readonly chosen: RankedAgentCli;
       readonly ranking: AgentCliRanking;
+      /** The top-ranked CLI this choice passed over to spread concurrent runs. */
+      readonly passedOver?: { readonly entry: RankedAgentCli; readonly inFlight: number };
     }
   | {
       readonly kind: 'none';
@@ -219,10 +239,8 @@ export function createAgentCliUsageOrchestrator(
   };
 
   const choose = async (
-    // Reserved for future ranking hints; callers may already pass a context.
     context?: AgentCliOrchestratorChooseContext,
   ): Promise<AgentCliOrchestratorDecision> => {
-    void context;
     const resolutions = await Promise.all(
       AGENT_CLI_PROVIDER_IDS.map(async (provider) => ({
         provider,
@@ -274,14 +292,28 @@ export function createAgentCliUsageOrchestrator(
       now(),
       behindPaceOnly ? { behindPaceOnly: true } : undefined,
     );
-    const chosen = ranking.ranked[0];
+    // Synchronous from here to the ledger write, so two slots finishing their
+    // probes together still see each other's choice.
+    const spread = deps.inFlight
+      ? applyAgentCliSpread(ranking.ranked, deps.inFlight.counts(context?.cardId), deps.spread?.())
+      : (ranking.ranked[0] ? { chosen: ranking.ranked[0] } : undefined);
+    const chosen = spread?.chosen;
     const target = chosen
       ? candidates.find((entry) => entry.candidate.provider === chosen.provider)?.target
       : undefined;
     if (!chosen || !target) {
       return { kind: 'none', ranking, reason: formatNoEligibleCliReason(ranking) };
     }
-    return { kind: 'chosen', target, chosen, ranking };
+    if (context?.cardId !== undefined) {
+      deps.inFlight?.assign(context.cardId, chosen.provider);
+    }
+    return {
+      kind: 'chosen',
+      target,
+      chosen,
+      ranking,
+      ...(spread?.passedOver ? { passedOver: spread.passedOver } : {}),
+    };
   };
 
   const excludeIdentity = (identity: AgentCliProviderId): void => {
@@ -338,7 +370,7 @@ const STAGE_LABELS: Record<AgentCliHandoffKind, string> = {
   verification: 'verification',
 };
 
-/** Why the chosen CLI won, in one sentence for the card's Activity. */
+/** Why the chosen CLI won, in full, for the output channel. */
 export function describeOrchestratorChoice(chosen: RankedAgentCli): string {
   const label = AGENT_CLI_LABELS[chosen.provider];
   const { snapshot } = chosen;
@@ -366,15 +398,40 @@ function formatSignedPoints(variancePoints: number): string {
   return `${points > 0 ? '+' : ''}${points} pts`;
 }
 
-/** The Activity entry recorded for each orchestrated dispatch. */
+/** The same reason as a short phrase, for the card's start entry. */
+export function describeOrchestratorChoiceBriefly(
+  chosen: RankedAgentCli,
+  passedOver?: { readonly entry: RankedAgentCli; readonly inFlight: number },
+): string {
+  const { snapshot } = chosen;
+  const spreadNote = passedOver
+    ? `; ${AGENT_CLI_LABELS[passedOver.entry.provider]} ranked first but has ${passedOver.inFlight} in flight`
+    : '';
+  if (snapshot.kind === 'unknown') {
+    return `usage unknown, used until it stops accepting work${spreadNote}`;
+  }
+  const remaining = `${Math.round(snapshot.remainingPercent * 10) / 10}% left`;
+  if (chosen.rule === 'soonest-reset' && snapshot.resetsAt !== undefined) {
+    return `${remaining}, soonest reset ${new Date(snapshot.resetsAt).toISOString()}${spreadNote}`;
+  }
+  return snapshot.resetsAt !== undefined
+    ? `${remaining} when last reported, reset time passed${spreadNote}`
+    : `${remaining}, most remaining${spreadNote}`;
+}
+
+/** The full choice wording, for the output channel. The card gets the short phrase above. */
 export function formatOrchestratorChoiceEntry(
   chosen: RankedAgentCli,
   kind: AgentCliHandoffKind,
   timestamp: Date = new Date(),
+  passedOver?: { readonly entry: RankedAgentCli; readonly inFlight: number },
 ): string {
+  const spreadNote = passedOver
+    ? ` Spread across parallel runs: ${AGENT_CLI_LABELS[passedOver.entry.provider]} ranked first but already has ${passedOver.inFlight} run${passedOver.inFlight === 1 ? '' : 's'} in flight.`
+    : '';
   return redactSecrets([
     `### ${timestamp.toISOString()} - Usage Orchestrator chose ${AGENT_CLI_LABELS[chosen.provider]}`,
-    `Stage: ${STAGE_LABELS[kind]}. ${describeOrchestratorChoice(chosen)}`,
+    `Stage: ${STAGE_LABELS[kind]}. ${describeOrchestratorChoice(chosen)}${spreadNote}`,
   ].join('\n'));
 }
 

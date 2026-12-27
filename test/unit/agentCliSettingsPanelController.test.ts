@@ -54,8 +54,8 @@ function fixture(
   };
 }
 
-function listEdit(action: 'add' | 'remove' | 'makeDefault' | 'clear', name: string, scope: AgentCliSettingsScope = 'workspace', list = 'models') {
-  return { type: 'settingsListEdit', scope, list, provider: 'codex', action, name };
+function listEdit(action: 'add' | 'remove' | 'makeDefault' | 'clear', name: string, list = 'models') {
+  return { type: 'settingsListEdit', list, provider: 'codex', action, name };
 }
 
 function stageEdit(action: 'set' | 'remove', name: string, scope: AgentCliSettingsScope = 'workspace', list = 'models', stage = 'implementation') {
@@ -149,24 +149,37 @@ suite('Agent CLI settings panel host bridge', () => {
     assert.equal(f.writes.length, 1);
   });
 
-  test('scope selection reads own values and labels lower values without copying them', async () => {
+  test('lists show and edit the User values in either scope and ignore Workspace values', async () => {
     const f = fixture();
-    f.settings.agentCliModels = { globalValue: { codex: ['user-a', 'user-b'] }, workspaceValue: { copilot: ['workspace'] } };
-    f.settings.agentCliThinkingLevels = { globalValue: { codex: 'high' } };
-    await f.handle({ type: 'settingsReady' });
-    const codex = f.state().providers.find((p) => p.id === 'codex');
-    assert.deepEqual(codex?.models, []);
-    assert.deepEqual(codex?.inheritedModels, ['user-a', 'user-b']);
-    assert.deepEqual(codex?.thinkingLevels, []);
-    assert.deepEqual(codex?.inheritedThinkingLevels, ['high']);
-    assert.equal(f.state().inheritedScope, 'User');
+    f.settings.agentCliModels = { globalValue: { codex: ['user-a', 'user-b'] }, workspaceValue: { codex: ['project'], copilot: ['project'] } };
+    f.settings.agentCliThinkingLevels = { globalValue: { codex: 'high' }, workspaceValue: { codex: 'max' } };
+    for (const scope of ['workspace', 'user'] as const) {
+      await f.handle({ type: 'settingsScope', scope });
+      const codex = f.state().providers.find((p) => p.id === 'codex');
+      assert.deepEqual(codex?.models, ['user-a', 'user-b']);
+      assert.deepEqual(codex?.thinkingLevels, ['high']);
+      assert.deepEqual(f.state().providers.find((p) => p.id === 'copilot')?.models, []);
+      const stage = f.state().stages.find((s) => s.provider === 'codex');
+      assert.deepEqual(stage?.suggestedModels, ['user-a', 'user-b']);
+      assert.deepEqual(stage?.suggestedThinkingLevels, ['high']);
+    }
+    await f.handle({ type: 'settingsScope', scope: 'workspace' });
     await f.handle(listEdit('add', 'new'));
-    assert.deepEqual(f.writes, [{ key: 'agentCliModels', value: { copilot: ['workspace'], codex: ['new'] }, scope: 'workspace' }]);
-    assert.deepEqual(f.settings.agentCliModels.globalValue, { codex: ['user-a', 'user-b'] });
-    assert.deepEqual(f.state().providers.find((p) => p.id === 'codex')?.inheritedModels, []);
-    await f.handle({ type: 'settingsScope', scope: 'user' });
-    assert.deepEqual(f.state().providers.find((p) => p.id === 'codex')?.models, ['user-a', 'user-b']);
-    assert.deepEqual(f.state().providers.find((p) => p.id === 'copilot')?.models, []);
+    await f.handle(listEdit('makeDefault', 'low', 'thinkingLevels'));
+    assert.deepEqual(f.writes, [
+      { key: 'agentCliModels', value: { codex: ['user-a', 'user-b', 'new'] }, scope: 'user' },
+      { key: 'agentCliThinkingLevels', value: { codex: ['low', 'high'] }, scope: 'user' },
+    ]);
+    assert.equal(f.state().scope, 'workspace');
+    assert.deepEqual(f.settings.agentCliModels.workspaceValue, { codex: ['project'], copilot: ['project'] });
+  });
+
+  test('a name another project added to the User lists is offered here after a refresh', async () => {
+    const f = fixture();
+    await f.handle({ type: 'settingsReady' });
+    f.settings.agentCliModels = { globalValue: { codex: ['gpt-6.2-sol'] } };
+    f.refresh();
+    assert.deepEqual(f.state().providers.find((p) => p.id === 'codex')?.models, ['gpt-6.2-sol']);
   });
 
   test('no folder means User only and Workspace edits are rejected', async () => {
@@ -176,15 +189,15 @@ suite('Agent CLI settings panel host bridge', () => {
     assert.equal(f.state().workspaceAvailable, false);
     await f.handle({ type: 'settingsScope', scope: 'workspace' });
     assert.match(f.state().error ?? '', /Open a workspace folder/);
-    await f.handle(listEdit('add', 'x'));
+    await f.handle(stageEdit('set', 'x'));
     assert.equal(f.writes.length, 0);
-    await f.handle(listEdit('add', 'user-only', 'user'));
+    await f.handle(listEdit('add', 'user-only'));
     assert.deepEqual(f.writes[0], { key: 'agentCliModels', value: { codex: ['user-only'] }, scope: 'user' });
   });
 
-  test('add, make default and remove preserve ordering and other scoped entries', async () => {
+  test('add, make default and remove preserve ordering and other entries', async () => {
     const f = fixture();
-    f.settings.agentCliModels = { workspaceValue: { codex: ['a', 'b'], custom: { keep: true } } };
+    f.settings.agentCliModels = { globalValue: { codex: ['a', 'b'], custom: { keep: true } } };
     await f.handle(listEdit('add', ' c '));
     await f.handle(listEdit('makeDefault', 'c'));
     await f.handle(listEdit('remove', 'b'));
@@ -200,10 +213,10 @@ suite('Agent CLI settings panel host bridge', () => {
     const f = fixture();
     f.settings.agentCliThinkingLevels = { workspaceValue: { codex: 'max' } };
     await f.handle({ type: 'settingsScope', scope: 'user' });
-    await f.handle(listEdit('makeDefault', 'high', 'user', 'thinkingLevels'));
-    await f.handle(listEdit('add', 'low', 'user', 'thinkingLevels'));
-    await f.handle(listEdit('remove', 'high', 'user', 'thinkingLevels'));
-    await f.handle(listEdit('clear', '', 'user', 'thinkingLevels'));
+    await f.handle(listEdit('makeDefault', 'high', 'thinkingLevels'));
+    await f.handle(listEdit('add', 'low', 'thinkingLevels'));
+    await f.handle(listEdit('remove', 'high', 'thinkingLevels'));
+    await f.handle(listEdit('clear', '', 'thinkingLevels'));
     assert.deepEqual(f.writes.map((w) => w.value), [{ codex: 'high' }, { codex: ['high', 'low'] }, { codex: 'low' }, undefined]);
     assert.ok(f.writes.every((w) => w.scope === 'user' && w.key === 'agentCliThinkingLevels'));
     assert.deepEqual(f.settings.agentCliThinkingLevels.workspaceValue, { codex: 'max' });
@@ -243,7 +256,7 @@ suite('Agent CLI settings panel host bridge', () => {
 
   test('duplicate, blank, invalid stage and malformed messages write nothing and give a reason', async () => {
     const f = fixture();
-    f.settings.agentCliModels = { workspaceValue: { codex: ['a'] } };
+    f.settings.agentCliModels = { globalValue: { codex: ['a'] } };
     await f.handle(listEdit('add', ' a '));
     assert.match(f.state().error ?? '', /already in the list/);
     await f.handle(listEdit('add', '   '));
@@ -256,13 +269,13 @@ suite('Agent CLI settings panel host bridge', () => {
       assert.match(f.state().error ?? '', /Invalid settings message/);
     }
     assert.equal(f.writes.length, 0);
-    assert.deepEqual(f.settings.agentCliModels.workspaceValue, { codex: ['a'] });
+    assert.deepEqual(f.settings.agentCliModels.globalValue, { codex: ['a'] });
   });
 
   test('a stale scope message cannot write to the newly selected scope', async () => {
     const f = fixture();
     await f.handle({ type: 'settingsScope', scope: 'user' });
-    await f.handle(listEdit('add', 'stale'));
+    await f.handle(stageEdit('set', 'stale'));
     assert.equal(f.writes.length, 0);
     assert.match(f.state().error ?? '', /scope changed/);
   });
@@ -270,12 +283,12 @@ suite('Agent CLI settings panel host bridge', () => {
   test('external settings changes refresh own and inherited values on the next refresh', async () => {
     const f = fixture();
     await f.handle({ type: 'settingsReady' });
-    f.settings.agentCliModels = { workspaceValue: { codex: ['outside', 'next'] } };
+    f.settings.agentCliModels = { globalValue: { codex: ['outside', 'next'] } };
     f.settings.agentCliThinkingLevels = { globalValue: { codex: ['low', 'high'] } };
     f.settings.agentCliStageThinkingLevels = { workspaceValue: { definition: 'medium' } };
     f.refresh();
     assert.deepEqual(f.state().providers.find((p) => p.id === 'codex')?.models, ['outside', 'next']);
-    assert.deepEqual(f.state().providers.find((p) => p.id === 'codex')?.inheritedThinkingLevels, ['low', 'high']);
+    assert.deepEqual(f.state().providers.find((p) => p.id === 'codex')?.thinkingLevels, ['low', 'high']);
     assert.equal(f.state().stages.find((s) => s.id === 'definition')?.thinkingLevel, 'medium');
     assert.equal(f.writes.length, 0);
     f.setWorkspace(false);
@@ -297,14 +310,6 @@ suite('Agent CLI settings panel host bridge', () => {
     assert.equal(f.writes.length, 0);
   });
 
-  test('explicit empty provider values suppress inherited values and clearing restores inheritance', async () => {
-    const f = fixture();
-    f.settings.agentCliModels = { workspaceValue: { codex: [] }, globalValue: { codex: ['inherited'] } };
-    await f.handle({ type: 'settingsReady' });
-    assert.deepEqual(f.state().providers.find((p) => p.id === 'codex')?.inheritedModels, []);
-    await f.handle(listEdit('clear', ''));
-    assert.deepEqual(f.state().providers.find((p) => p.id === 'codex')?.inheritedModels, ['inherited']);
-  });
   test('all twenty stage/provider pairs edit independently and suggestions never cross CLIs', async () => {
     const f = fixture();
     f.settings.agentCliModels = {
@@ -409,7 +414,7 @@ suite('Agent CLI settings panel host bridge', () => {
   test('omits a missing CLI from access, provider, and stage sections without rewriting its settings', async () => {
     const f = fixture(true, ['codex', 'cursor']);
     f.settings.agentCliModels = {
-      workspaceValue: {
+      globalValue: {
         copilot: ['missing-kept'],
         codex: ['gpt-5'],
         cursor: ['auto'],
@@ -433,7 +438,7 @@ suite('Agent CLI settings panel host bridge', () => {
     assert.equal(f.state().stages.filter((stage) => stage.provider === 'copilot').length, 0);
     assert.equal(f.state().providers.find((provider) => provider.id === 'codex')?.models[0], 'gpt-5');
     assert.equal(f.writes.length, 0);
-    assert.deepEqual(f.settings.agentCliModels.workspaceValue, {
+    assert.deepEqual(f.settings.agentCliModels.globalValue, {
       copilot: ['missing-kept'],
       codex: ['gpt-5'],
       cursor: ['auto'],

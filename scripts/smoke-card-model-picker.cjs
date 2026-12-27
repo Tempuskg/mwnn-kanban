@@ -9,7 +9,7 @@
  *
  *   1. Picking a model from the suggestion list saves that name.
  *   2. Typing a model that is not in the list saves it unchanged, and still
- *      wins over the workspace default at dispatch.
+ *      wins over the user default at dispatch.
  *   3. Clearing the field removes only that provider's key from the card file.
  *
  * It also checks that a provider with nothing configured gets no suggestions
@@ -140,7 +140,7 @@ async function main() {
     assert.equal(
       resolveAgentCliModel('codex', undefined, catalog).model,
       CONFIGURED_MODELS.codex[0],
-      'A cleared provider must fall back to the workspace default.',
+      'A cleared provider must fall back to the user default.',
     );
 
     console.log('Card model picker smoke test passed.');

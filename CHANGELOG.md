@@ -5,6 +5,25 @@ All notable changes to MWNN Kanban are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.0.31] - 2026-12-26
+
+### Added
+- The AI loop captures uncovered work from successful handoffs as Backlog cards linked to the source card. It checks every column for existing coverage and waits for a passing verdict when AI verification is enabled.
+- Pro: the AI loop can run more than 2 cards in parallel, up to the implementation column's WIP limit or `mwnn-kanban.aiLoopConcurrency`, whichever is lower, with a maximum of 8. Entering or clearing a license key applies to the next card started, without a reload.
+- Pro: in a Git repository, each card in a parallel AI loop runs in its own git worktree, on its own branch from the last commit. Agents cannot overwrite each other or your uncommitted changes, and cannot see those changes either. Turn off `mwnn-kanban-pro.isolateAiLoopWithUncommittedChanges` to use the shared working tree while you have uncommitted changes.
+- Pro: when several AI loop cards run at once with the Usage Orchestrator, new runs are spread across your agent CLIs by remaining usage instead of all using the same CLI.
+- Pro: cards in the Portfolio AI loop can depend on work in another registered project, with `<projectId>/<cardId>` or `artifact:<projectId>/<name>@<version>` in `dependsOn`. The Portfolio loop holds a card until that work is done and gives the reason in the run summary. The single-board AI loop does not check these references.
+- With Pro, a finished AI loop card that ran in its own git worktree is merged into the current branch and its worktree removed. A conflict leaves the main tree unchanged and blocks the card. **MWNN Kanban: Merge or Discard AI Loop Worktree** then retries the merge, which moves a finished card to Verify and assigns it to a human, or discards the worktree.
+- Opening a project whose settings hold agent CLI model or thinking-level names missing from your User lists offers once to add them. Your existing defaults and order are kept, and the project's settings file is not changed.
+
+### Changed
+- Pro: the Portfolio AI loop picks projects in the same order as My Work and takes turns between them, so one project cannot use up the whole run. Sorting the Portfolio dashboard no longer changes the run order. The loop skips cards with no description or with a missing dependency, and runs at most 2 cards at a time across all windows and editors, one per repository. Bundles `@tempuskg/mwnn-kanban-pro` 1.0.12.
+- The AI loop, including the Portfolio loop, now defines a card and decides whether AI or a person should do it in one run when the card has neither a definition nor an assignee. The definition stage's model and thinking level make this decision; a separate triage run, with the triage stage's settings, starts only when the card was already defined or the definition run left no valid assignee. The loop also keeps waiting for a definition when the assignee is saved first. **Fill in with AI** still leaves the assignee alone.
+- AI loop runs write less to a card's Activity, so agents read less when they open the card. An orchestrated attempt now writes one short start entry with the stage, the chosen CLI and why, and the requested model and thinking level. The actual model is added only when it differs from the request, when none was requested, or when it cannot be confirmed. A chosen CLI that never starts is recorded with the reason. The full choice reason, ranking, start details, every reported model, and the "independent verification started" note are in the **MWNN Agent CLI** output channel. Existing entries are not changed.
+- The implementation and verification prompts ask agents for a summary of at most six short lines. Longer summaries are still accepted and kept in full.
+- The MWNN block in `AGENTS.md` is now a short pointer instead of the full skill text, so AI runs that load `AGENTS.md` use fewer tokens. Codex gets its own skill files, in `.agents/skills/<slug>/SKILL.md` for workspace installs and `~/.agents/skills/<slug>/SKILL.md` for user installs, and reads them only when it works on cards. An existing full block in the workspace or user-level Codex `AGENTS.md` is converted when the extension activates; the rest of the file is not changed. If a skill file cannot be written, the full block stays.
+- The model and thinking-level lists (`mwnn-kanban.agentCliModels` and `mwnn-kanban.agentCliThinkingLevels`) are now per user, so names added in one project are available in every project. Workspace and folder values of these two settings are no longer used. **Populate Agent CLI Models and Thinking Levels**, the Agent CLI Models panel, and the prompt shown when a CLI rejects a model save to User settings without asking for a scope. CLI access and stage overrides can still be set per Workspace or User.
+
 ## [1.0.30] - 2026-12-19
 
 ### Fixed

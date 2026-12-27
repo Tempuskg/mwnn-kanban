@@ -51,6 +51,27 @@ function fixture(overrides: Partial<OutcomeEvidenceDeps> = {}) {
 }
 
 suite('independent outcome evidence', () => {
+  test('worktree checks read the verification profile from the main workspace', async () => {
+    const profileReads = new Set<string>();
+    const checkRoots = new Set<string>();
+    const factory = createOutcomeEvidenceFactory({
+      snapshot: async (root) => ({ root, head: 'head', digest: 'code' }),
+      readText: async (file) => {
+        if (file.endsWith('verification.json')) { profileReads.add(file); return profile(); }
+        if (file.endsWith('package.json')) { return JSON.stringify({ scripts: {
+          'compile-tests': 'tsc', compile: 'webpack', test: 'node --test', lint: 'eslint' } }); }
+        return 'instructions';
+      },
+      run: async (command) => { checkRoots.add(command.cwd); return success(); },
+      persist: async () => '/host/receipt.json', now: () => new Date(0), id: () => 'id' });
+    const session = await factory({ cwd: '/worktree', profileRoot: '/main', card: card(), prompt: 'p',
+      stage: 'implementation', signal: new AbortController().signal, reloadCard: async () => card() });
+    const result = await session.verify();
+    assert.equal(result.valid, true, JSON.stringify(result));
+    assert.deepEqual([...profileReads], [path.join('/main', '.mwnn/verification.json')]);
+    assert.deepEqual([...checkRoots], ['/worktree']);
+  });
+
   test('binds a host receipt to exact inputs and the checked dirty code', async () => {
     const f = fixture();
     const session = await f.begin();

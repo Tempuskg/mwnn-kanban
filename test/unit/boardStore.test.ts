@@ -22,6 +22,9 @@ import {
 } from '../../src/boardStore';
 import type { BoardState } from '../../src/types';
 import { positionForColumnPlacement } from '../../src/utils';
+import { runBoardLoop, type LoopHandoffResult } from '../../src/boardLoop';
+import { buildCardHandoffPrompt, buildCardVerificationPrompt } from '../../src/aiCards';
+import type { CardFollowUp } from '../../src/cardFollowUps';
 
 function fakeMemento(initial: Record<string, unknown> = {}): MementoLike {
   const data = new Map<string, unknown>(Object.entries(initial));
@@ -138,6 +141,110 @@ function cardDocuments(snapshot: Map<string, string>): CardDocument[] {
     .filter(([filePath]) => filePath.startsWith('.mwnn/cards/') && filePath.endsWith('.md'))
     .map(([, content]) => parseCard(content));
 }
+
+suite('AI loop completion follow-ups', () => {
+  const proposal: CardFollowUp = {
+    scope: 'export error message',
+    title: 'Clarify export errors',
+    description: 'Show why an export fails so the user can recover.',
+    criteria: ['An unwritable destination shows a permission error.'],
+    assignee: 'ai',
+  };
+  const line = (item: CardFollowUp): string => `FOLLOW-UP: ${JSON.stringify(item)}`;
+  const control = { isCancelled: () => false, delay: async () => undefined };
+
+  async function fixture(checked = true) {
+    const fileSystem = createFakeFileSystem();
+    const store = await createBoardStore(createDeps({
+      fileSystem, defaultColumns: ['Backlog', 'Ready', 'Implement', 'Verify', 'Done'],
+    }));
+    const [backlog, , implement, verify, done] = store.getState().columns;
+    assert.ok(backlog && implement && verify && done);
+    const state = await store.addCard(implement.id, 'Add export destination picker');
+    const cardId = state.columns[2]!.cards[0]!.id;
+    await store.setAssignee(cardId, { kind: 'ai' });
+    await store.setDescription(cardId, 'Let the user pick where to export.');
+    await store.setAcceptanceCriteria(cardId, `- [${checked ? 'x' : ' '}] The user can choose a destination.`);
+    return { store, fileSystem, cardId, backlog, implement, verify, done };
+  }
+
+  test('writes an uncovered proposal to Backlog, checks other columns, and deduplicates a replay', async () => {
+    const { store, fileSystem, cardId, backlog, verify, done } = await fixture();
+    const covered: CardFollowUp = {
+      ...proposal, scope: 'export history', title: 'Show Export History',
+      description: 'List prior exports.', criteria: ['Recent exports appear in history.'],
+    };
+    const existing = (await store.addCard(done.id, 'List past exports')).columns[4]!.cards[0]!;
+    await store.setDescription(existing.id, covered.description);
+    await store.setAcceptanceCriteria(existing.id, `- [x] ${covered.criteria[0]}`);
+    await runBoardLoop(store, {
+      requestDefinition: async () => false,
+      requestTriage: async () => false,
+      decideDoability: async () => undefined,
+      dispatchCard: async (card) => {
+        const prompt = buildCardHandoffPrompt(card, `.mwnn/cards/${card.id}.md`, true);
+        assert.match(prompt, /across every column, including Done/);
+        assert.match(prompt, /equivalent deliverables even when worded differently/);
+        await store.appendActivity(card.id, [line(covered), line(proposal), line({
+          ...proposal, title: 'Improve diagnostics when an export fails',
+        }), 'STATUS: DONE'].join('\n'));
+        return { started: true, revalidateOutcome: async () => true };
+      },
+    }, control, { cardId, requireIndependentEvidence: true });
+    const created = cardDocuments(fileSystem.snapshot()).filter((document) => document.columnId === backlog.id);
+    assert.equal(created.length, 1);
+    const card = created[0]!.card;
+    assert.equal(card.title, proposal.title);
+    assert.equal(card.description, proposal.description);
+    assert.equal(card.acceptanceCriteria, `- [ ] ${proposal.criteria[0]}`);
+    assert.ok(card.activity?.includes(`Source card: [${cardId}](./${cardId}.md)`));
+    assert.ok(fileSystem.snapshot().has(`.mwnn/cards/${card.id}.md`));
+
+    await store.moveCard(card.id, done.id, 0);
+    await store.editCard(card.id, 'Improve export failure diagnostics');
+    await Promise.all([
+      store.moveCard(cardId, verify.id, 0, [proposal]),
+      store.moveCard(cardId, verify.id, 0, [proposal]),
+    ]);
+    assert.equal((await store.reload()).columns[0]!.cards.length, 0);
+    assert.equal(cardDocuments(fileSystem.snapshot()).length, 3);
+  });
+
+  for (const scenario of ['empty', 'blocked', 'failed', 'stale', 'unchecked', 'verify-failed', 'verify-passed'] as const) {
+    test(`handles ${scenario} completion evidence`, async () => {
+      const { store, fileSystem, cardId, backlog, implement, verify, done } = await fixture(scenario !== 'unchecked');
+      const aiVerify = scenario === 'verify-failed' || scenario === 'verify-passed';
+      const summary = await runBoardLoop(store, {
+        requestDefinition: async () => false,
+        requestTriage: async () => false,
+        decideDoability: async () => undefined,
+        dispatchCard: async (): Promise<LoopHandoffResult> => {
+          await store.appendActivity(cardId, scenario === 'empty' ? 'STATUS: DONE' : [
+            line(proposal), 'STATUS: DONE', ...(scenario === 'blocked' ? ['STATUS: BLOCKED: unresolved'] : []),
+          ].join('\n'));
+          return { started: scenario !== 'failed', revalidateOutcome: async () => scenario !== 'stale' };
+        },
+        verifyCard: async (card) => {
+          assert.match(buildCardVerificationPrompt(card, `.mwnn/cards/${cardId}.md`, true), /Review earlier FOLLOW-UP/);
+          assert.equal((await store.reload()).columns[0]!.cards.length, 0);
+          await store.appendActivity(cardId, scenario === 'verify-passed'
+            ? `${line(proposal)}\nVERIFY: PASS` : `${line(proposal)}\nVERIFY: FAIL: Export failed`);
+          return { started: true, revalidateOutcome: async () => true };
+        },
+      }, control, { cardId, verifyWithAi: aiVerify, requireIndependentEvidence: true });
+      const documents = cardDocuments(fileSystem.snapshot());
+      const source = documents.find((document) => document.card.id === cardId);
+      assert.equal(documents.filter((document) => document.columnId === backlog.id).length,
+        scenario === 'verify-passed' ? 1 : 0);
+      assert.equal(source?.columnId, scenario === 'verify-passed' ? done.id
+        : aiVerify || scenario === 'empty' ? verify.id : implement.id);
+      assert.equal(summary.verified.length, scenario === 'verify-passed' ? 1 : 0);
+      if (scenario === 'unchecked') {
+        assert.equal(source?.card.acceptanceCriteria, '- [ ] The user can choose a destination.');
+      }
+    });
+  }
+});
 
 suite('board store', () => {
   test('batches card reads and reuses the write preflight contents', async () => {

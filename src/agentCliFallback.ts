@@ -51,6 +51,7 @@ import {
 import {
   AGENT_CLI_LABELS,
   AGENT_CLI_PROVIDER_IDS,
+  formatOrchestratorNotStartedEntry,
   resolveAgentCliTarget,
   runAgentCliCardHandoff,
   type AgentCliCardHandoff,
@@ -67,6 +68,7 @@ import {
 } from './agentCliHandoff';
 import type { AgentCliLaunchScope } from './agentCliLaunchGate';
 import {
+  describeOrchestratorChoiceBriefly,
   formatNoEligibleCliReason,
   formatOrchestratorChoiceEntry,
   formatOrchestratorRanking,
@@ -200,7 +202,7 @@ export interface AgentCliSwitchRecord {
   readonly detail: string;
   /**
    * The model the replacement will run on: the card's own, else the interrupted
-   * stage's rule, else *that* provider's workspace default - never the
+   * stage's rule, else *that* provider's user default - never the
    * exhausted provider's. Absent when no layer names one and the replacement
    * runs its own default model.
    */
@@ -270,7 +272,7 @@ export interface AgentCliFallbackDeps {
   readonly settings: AgentCliFallbackSettings;
   readonly configuredPaths: AgentCliPathOverrides;
   /**
-   * Validated workspace model lists, forwarded to every handoff so a
+   * Validated user model lists, forwarded to every handoff so a
    * replacement provider resolves its own default rather than inheriting the
    * exhausted provider's.
    */
@@ -282,7 +284,7 @@ export interface AgentCliFallbackDeps {
    */
   readonly stageModels?: AgentCliStageModels;
   /**
-   * Validated per-provider workspace default thinking levels, forwarded to
+   * Validated per-provider user default thinking levels, forwarded to
    * every handoff for the same reason the model catalog is: a replacement
    * provider must resolve its *own* effort default rather than inherit one
    * spelled for the CLI whose allowance ran out.
@@ -613,9 +615,21 @@ export function createAgentCliFallbackRunner(deps: AgentCliFallbackDeps): AgentC
     const decision = await orchestrator.choose({
       ...(cursorModel !== undefined ? { cursorModel } : {}),
       cursorProductDefault: 'auto',
+      cardId: card.id,
     });
     deps.onRanking?.(formatOrchestratorRanking(decision.ranking, kind, card.title));
     return decision;
+  };
+
+  /** Log why a CLI was accepted, and return the short reason for the card's start entry. */
+  const reportChoice = (
+    decision: Extract<AgentCliOrchestratorDecision, { kind: 'chosen' }>,
+    kind: AgentCliHandoffKind,
+  ): string => {
+    deps.onRanking?.(
+      formatOrchestratorChoiceEntry(decision.chosen, kind, now(), decision.passedOver).split('\n'),
+    );
+    return describeOrchestratorChoiceBriefly(decision.chosen, decision.passedOver);
   };
 
   /**
@@ -888,6 +902,13 @@ export function createAgentCliFallbackRunner(deps: AgentCliFallbackDeps): AgentC
       return { kind: 'paused', reason: pausedReason };
     }
     busy = true;
+    /**
+     * The orchestrator's choice for the next attempt, until the hand-off puts it
+     * on the card. Whatever ends the run first leaves it set, and the `finally`
+     * below then records which CLI was chosen and why it never started.
+     */
+    let pendingChoice: { readonly reason: string } | undefined;
+    let notStartedBecause = 'the run was stopped first.';
     try {
       reportRejectedLadderOnce();
       const switches: AgentCliSwitchRecord[] = [];
@@ -931,16 +952,12 @@ export function createAgentCliFallbackRunner(deps: AgentCliFallbackDeps): AgentC
           return { kind: 'paused', reason: decision.reason };
         }
         active = decision.target;
+        pendingChoice = { reason: reportChoice(decision, request.kind) };
         // Move Ready → Implement only after a CLI is chosen, so a wait or
         // decline never parks the card in Implement with nothing running.
         if (request.kind === 'implementation' && deps.admitImplementationFromReady) {
           await deps.admitImplementationFromReady(card.id);
         }
-        await appendIfCardExists(
-          deps.store,
-          card.id,
-          formatOrchestratorChoiceEntry(decision.chosen, request.kind, now()),
-        );
         card = findCard(await deps.store.reload(), card.id) ?? card;
       }
       // Bounded by construction: the active CLI plus each configured provider
@@ -973,6 +990,9 @@ export function createAgentCliFallbackRunner(deps: AgentCliFallbackDeps): AgentC
         detail: string,
       ): Promise<AgentCliFallbackOutcome | undefined> => {
         active = resumed;
+        if (deps.orchestrator) {
+          pendingChoice = { reason: 'its usage limit has reset' };
+        }
         if (resumed.provider !== previous.provider) {
           // A ladder rung is spelled for one CLI only.
           escalatedModel = undefined;
@@ -1024,9 +1044,11 @@ export function createAgentCliFallbackRunner(deps: AgentCliFallbackDeps): AgentC
           decision = await deps.beforeDispatch?.({ kind: request.kind, target, card })
             ?? { allowed: true };
         } catch {
-          return { kind: 'stopped', reason: 'Dispatch accounting unavailable; reconcile before retrying.', switches, escalations };
+          notStartedBecause = 'Dispatch accounting unavailable; reconcile before retrying.';
+          return { kind: 'stopped', reason: notStartedBecause, switches, escalations };
         }
         if (!decision.allowed) {
+          notStartedBecause = decision.reason;
           deps.onProgress?.(decision.reason);
           return { kind: 'stopped', reason: decision.reason, switches, escalations };
         }
@@ -1068,8 +1090,13 @@ export function createAgentCliFallbackRunner(deps: AgentCliFallbackDeps): AgentC
             ...(deps.orchestrator
               ? { orchestrated: true, ignoreCardPreferredModel: true }
               : {}),
+            ...(pendingChoice !== undefined
+              ? { orchestratorChoice: { reason: pendingChoice.reason, onRecorded: () => { pendingChoice = undefined; } } }
+              : {}),
           },
         );
+        // A hand-off that returned has recorded its own outcome.
+        pendingChoice = undefined;
         // Whatever this attempt actually ran on is spent for this card, whether
         // it came from the ladder, the card, a stage rule, or the workspace
         // default - so the ladder can never hand back a model that just failed.
@@ -1103,6 +1130,9 @@ export function createAgentCliFallbackRunner(deps: AgentCliFallbackDeps): AgentC
           if (escalated) {
             escalations.push(escalated.record);
             escalatedModel = escalated.record.to;
+            if (deps.orchestrator) {
+              pendingChoice = { reason: 'kept for a retry on a stronger model' };
+            }
             handoffNote = formatEscalationHandoffNote(escalated.record);
             card = escalated.card;
             continue;
@@ -1202,11 +1232,6 @@ export function createAgentCliFallbackRunner(deps: AgentCliFallbackDeps): AgentC
           if (paced.kind === 'resumed') {
             replacement = paced.decision.target;
             orchestrated = paced.decision;
-            await appendIfCardExists(
-              deps.store,
-              card.id,
-              formatOrchestratorChoiceEntry(paced.decision.chosen, request.kind, now()),
-            );
           } else {
             declinedWait = paced.reason;
           }
@@ -1247,7 +1272,7 @@ export function createAgentCliFallbackRunner(deps: AgentCliFallbackDeps): AgentC
         }
 
         // Resolved against the replacement's own provider id and the stage that
-        // was interrupted, so a workspace default configured for the exhausted
+        // was interrupted, so a user default configured for the exhausted
         // CLI is never carried over and the retry keeps its stage's rule.
         const toModel = resolveAgentCliModel(
           replacement.provider,
@@ -1269,11 +1294,7 @@ export function createAgentCliFallbackRunner(deps: AgentCliFallbackDeps): AgentC
         switches.push(record);
         await appendIfCardExists(deps.store, card.id, formatAgentCliSwitchEntry(record));
         if (orchestrated?.kind === 'chosen') {
-          await appendIfCardExists(
-            deps.store,
-            card.id,
-            formatOrchestratorChoiceEntry(orchestrated.chosen, request.kind, now()),
-          );
+          pendingChoice = { reason: reportChoice(orchestrated, request.kind) };
         }
         active = replacement;
         deps.onSwitch?.(record);
@@ -1320,7 +1341,18 @@ export function createAgentCliFallbackRunner(deps: AgentCliFallbackDeps): AgentC
         escalations,
         exhaustedWithoutFallback: true,
       };
+    } catch (error) {
+      notStartedBecause = error instanceof Error ? error.message : String(error);
+      throw error;
     } finally {
+      const unrecorded = pendingChoice as { readonly reason: string } | undefined;
+      if (unrecorded !== undefined) {
+        await appendIfCardExists(
+          deps.store,
+          request.card.id,
+          formatOrchestratorNotStartedEntry(active.label, request.kind, unrecorded.reason, notStartedBecause, now()),
+        ).catch(() => undefined);
+      }
       busy = false;
     }
   };
@@ -1344,7 +1376,7 @@ export function formatAgentCliSwitchEntry(record: AgentCliSwitchRecord): string 
     `### ${record.at.toISOString()} - Switched from ${record.from.label} to ${record.to.label}`,
     `Interrupted stage: ${STAGE_LABELS[record.kind]}. Previous CLI: ${record.from.label}. Replacement CLI: ${record.to.label}. Exhaustion reason: ${record.detail}`,
     // Which model the replacement runs on belongs with the switch: the
-    // workspace default is per provider, so a substitution can legitimately
+    // user default is per provider, so a substitution can legitimately
     // change the model as well as the CLI.
     ...(record.toModel
       ? [`${record.to.label} model: "${record.toModel.model}", from ${describeAgentCliModelSource(record.toModel.source)}.`]

@@ -1,7 +1,11 @@
 # Agent CLI model discovery
 
-Usage Orchestrator writes one model report for each dispatch attempt to both
-the card's Activity and the MWNN Agent CLI output. A report includes the
+Usage Orchestrator writes a full model report for each dispatch attempt to the
+MWNN Agent CLI output. The card's Activity gets a short start entry with the
+requested model, plus one line naming the actual model only when it differs
+from the request, when none was requested, or when it cannot be confirmed. The
+names are compared exactly, ignoring case, so an alias such as `opus` that
+resolves to a full model name counts as different. The full report includes the
 attempt id, timestamp, card id, CLI, stage, requested model and selection
 source, then the actual model when provider evidence arrives. A model change
 emitted later in the same attempt gets another report with the same attempt id.

@@ -1,35 +1,25 @@
 /**
  * QuickPick recovery UI when Define/Run with AI fails because the selected
  * agent CLI refused the model name it was given. Reuses the same suggestion
- * sources and scoped-write rules as the Agent CLI Models panel.
+ * sources as the Agent CLI Models panel and, like it, saves to the User lists.
  */
 import * as vscode from 'vscode';
 import {
-  availableRecoveryScopes,
   buildModelRecoveryWrites,
   modelRecoveryTitle,
-  recoveryScopeLabel,
-  recoveryScopeWriteTarget,
   type AgentCliModelRecoveryRequest,
   type AgentCliModelRecoverySelection,
-  type AgentCliRecoveryScope,
 } from './agentCliModelRecovery';
 import { agentCliSettingsEntryProblem } from './agentCliSettingsEditor';
+import {
+  readUserAgentCliList,
+  writeUserAgentCliList,
+  type AgentCliListConfiguration,
+} from './agentCliUserLists';
 
 export interface AgentCliModelRecoveryUiDeps {
-  /** True when at least one workspace folder is open. */
-  readonly workspaceAvailable: () => boolean;
-  /** Read one scope's own raw value for a setting key under `mwnn-kanban`. */
-  readonly inspectScoped: (
-    key: 'agentCliModels' | 'agentCliThinkingLevels',
-    scope: AgentCliRecoveryScope,
-  ) => unknown;
-  /** Write one setting at the chosen scope's configuration target. */
-  readonly updateScoped: (
-    key: 'agentCliModels' | 'agentCliThinkingLevels',
-    value: unknown,
-    scope: AgentCliRecoveryScope,
-  ) => Promise<void>;
+  /** Settings under `mwnn-kanban`; only the User lists are read and written. */
+  readonly configuration: () => AgentCliListConfiguration;
   readonly pick: <T extends vscode.QuickPickItem>(
     items: readonly T[],
     options: vscode.QuickPickOptions,
@@ -41,8 +31,8 @@ export interface AgentCliModelRecoveryUiDeps {
 
 /**
  * Ask the user for a working model (and thinking level when the CLI supports
- * it), which settings scope to update, then write only that scope and return
- * the selection for an immediate re-dispatch. Escape at any step writes
+ * it), then save them to the User lists and return the selection for an
+ * immediate re-dispatch. Escape at any step writes
  * nothing and returns undefined. So does an aborted `signal`, checked before
  * the write: a restart abandoned the attempt that asked, and a late answer to
  * its prompt must not change settings.
@@ -81,23 +71,16 @@ export async function promptAndApplyModelRecovery(
     }
   }
 
-  // Prefer the live workspace check so a stale request flag cannot offer a
-  // workspace write when no folder is open.
-  const scopes = availableRecoveryScopes(
-    request.workspaceAvailable && deps.workspaceAvailable(),
-  );
-  const scope = await pickScope(title, scopes, deps);
-  if (scope === undefined || signal?.aborted) {
+  if (signal?.aborted) {
     return undefined;
   }
 
-  const modelsValue = deps.inspectScoped('agentCliModels', scope);
-  const thinkingValue = deps.inspectScoped('agentCliThinkingLevels', scope);
+  const config = deps.configuration();
   const writes = buildModelRecoveryWrites(
     request.provider,
     { model, ...(thinkingLevel !== undefined ? { thinkingLevel } : {}) },
-    modelsValue,
-    thinkingValue,
+    readUserAgentCliList(config, 'agentCliModels'),
+    readUserAgentCliList(config, 'agentCliThinkingLevels'),
   );
   if (!writes.models.ok) {
     deps.warn(`MWNN Kanban: ${writes.models.reason}`);
@@ -109,13 +92,9 @@ export async function promptAndApplyModelRecovery(
   }
 
   try {
-    await deps.updateScoped('agentCliModels', writes.models.value, scope);
+    await writeUserAgentCliList(config, 'agentCliModels', writes.models.value);
     if (writes.thinkingLevels?.ok) {
-      await deps.updateScoped(
-        'agentCliThinkingLevels',
-        writes.thinkingLevels.value,
-        scope,
-      );
+      await writeUserAgentCliList(config, 'agentCliThinkingLevels', writes.thinkingLevels.value);
     }
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : String(error);
@@ -124,11 +103,10 @@ export async function promptAndApplyModelRecovery(
   }
 
   deps.status(
-    `MWNN Kanban: saved ${request.providerLabel} model in ${recoveryScopeLabel(scope).toLowerCase()} settings; retrying…`,
+    `MWNN Kanban: saved ${request.providerLabel} model in your User settings for every project; retrying…`,
   );
   return {
     model,
-    scope,
     ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
   };
 }
@@ -196,48 +174,10 @@ async function pickThinkingLevel(
   });
 }
 
-async function pickScope(
-  title: string,
-  scopes: readonly AgentCliRecoveryScope[],
-  deps: AgentCliModelRecoveryUiDeps,
-): Promise<AgentCliRecoveryScope | undefined> {
-  if (scopes.length === 1) {
-    return scopes[0];
-  }
-  const items = scopes.map((scope) => ({
-    label: recoveryScopeLabel(scope),
-    description: scope === 'workspace' ? 'Only this workspace' : 'Every workspace',
-    scope,
-  }));
-  const picked = await deps.pick(items, {
-    title,
-    placeHolder: 'Save the working model where?',
-  });
-  return picked?.scope;
-}
-
 /** Default deps wired to the live VS Code configuration API. */
 export function createModelRecoveryUiDeps(): AgentCliModelRecoveryUiDeps {
-  const workspaceFolder = () => vscode.workspace.workspaceFolders?.[0];
   return {
-    workspaceAvailable: () => (vscode.workspace.workspaceFolders?.length ?? 0) > 0,
-    inspectScoped: (key, scope) => {
-      const inspected = vscode.workspace
-        .getConfiguration('mwnn-kanban', workspaceFolder()?.uri)
-        .inspect<unknown>(key);
-      return recoveryScopeWriteTarget(scope).inspectField === 'workspaceValue'
-        ? inspected?.workspaceValue
-        : inspected?.globalValue;
-    },
-    updateScoped: async (key, value, scope) => {
-      const target =
-        recoveryScopeWriteTarget(scope).configurationTarget === 'Workspace'
-          ? vscode.ConfigurationTarget.Workspace
-          : vscode.ConfigurationTarget.Global;
-      await vscode.workspace
-        .getConfiguration('mwnn-kanban', workspaceFolder()?.uri)
-        .update(key, value, target);
-    },
+    configuration: () => vscode.workspace.getConfiguration('mwnn-kanban'),
     pick: (items, options) => vscode.window.showQuickPick([...items], options),
     enter: (options) => vscode.window.showInputBox(options),
     warn: (message) => {

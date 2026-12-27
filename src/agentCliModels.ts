@@ -18,7 +18,7 @@
  *    (`mwnn-kanban.agentCliStageModels`), so a cheap stage need not pay for an
  *    expensive model;
  * 3. otherwise the *first* entry of the active provider's configured model
- *    list (`mwnn-kanban.agentCliModels`), the workspace default;
+ *    list (`mwnn-kanban.agentCliModels`), the user default;
  * 4. otherwise nothing — no model argument is added and the CLI runs whatever
  *    model it defaults to, byte-identically to how it ran before these settings
  *    existed — except for **Cursor Agent CLI** (`cursor`): when no Auto-pool
@@ -36,10 +36,10 @@
  *
  * The card beats the stage rule because a card-level choice is the more
  * specific intent: the user picked a model for *this* work, not for a class of
- * work. The stage rule beats the workspace default because it is the more
+ * work. The stage rule beats the user default because it is the more
  * specific of the two workspace-wide opinions.
  *
- * The workspace-default setting is a per-provider map rather than one string
+ * The user-default setting is a per-provider map rather than one string
  * because model names
  * are provider-specific: a single shared default would be wrong for every CLI
  * but one, and the credit fallback can change the active provider mid-run, so a
@@ -150,7 +150,7 @@ export function agentCliModelsFor(
 }
 
 /**
- * The provider's workspace default: the first configured entry, or undefined
+ * The provider's user default: the first configured entry, or undefined
  * when the provider has none. Later entries are known models only.
  */
 export function defaultAgentCliModel(
@@ -297,7 +297,11 @@ export interface AgentCliStageContext {
   readonly stageModels: AgentCliStageModels;
 }
 
-/** Where a resolved model came from; drives how the run is reported. */
+/**
+ * Where a resolved model came from; drives how the run is reported.
+ * `workspace-default` is the user default list; the id predates those lists
+ * becoming per user and is kept because it is part of recorded results.
+ */
 export type AgentCliModelSource =
   | 'card'
   | 'stage-rule'
@@ -317,7 +321,7 @@ export function describeAgentCliModelSource(source: AgentCliModelSource): string
     case 'escalation':
       return 'the AI loop model escalation ladder';
     default:
-      return 'the workspace default model';
+      return 'the user default model';
   }
 }
 
@@ -331,7 +335,7 @@ export function agentCliModelSourceLabel(source: AgentCliModelSource): string {
     case 'escalation':
       return 'AI loop escalation model';
     default:
-      return 'Workspace default model';
+      return 'User default model';
   }
 }
 
@@ -441,19 +445,19 @@ export function resolveAgentCliModel(
  * 1. the level the card names for *this* provider (`thinkingLevel.<provider>`);
  * 2. otherwise the rule configured for the stage being dispatched
  *    (`mwnn-kanban.agentCliStageThinkingLevels`);
- * 3. otherwise the per-provider workspace default
+ * 3. otherwise the per-provider user default
  *    (`mwnn-kanban.agentCliThinkingLevels`);
  * 4. otherwise nothing - no argument is added and the CLI runs at whatever
  *    effort it defaults to, byte-identically to before this axis existed.
  *
- * The workspace default is one string per provider, or a list whose *first*
+ * The user default is one string per provider, or a list whose *first*
  * entry is that default - the same shape rule as the model catalog. The rest of
  * a list is presentation only: the card UI offers it as the provider's known
  * levels, which is what lets the populate command write the whole vocabulary a
  * CLI reports without the extra entries ever changing a dispatch.
  * ------------------------------------------------------------------------ */
 
-/** The user-facing id of the per-provider workspace default this module reads. */
+/** The user-facing id of the per-provider user default this module reads. */
 export const AGENT_CLI_THINKING_LEVELS_SETTING = 'mwnn-kanban.agentCliThinkingLevels';
 
 /** The user-facing id of the per-stage thinking-level rules. */
@@ -537,7 +541,7 @@ function readThinkingLevelList(value: unknown): string[] {
   return levels;
 }
 
-/** The provider's workspace default level, or undefined when it has none. */
+/** The provider's user default level, or undefined when it has none. */
 export function defaultAgentCliThinkingLevel(
   defaults: AgentCliThinkingLevelDefaults,
   provider: AgentCliProviderId,
@@ -597,7 +601,7 @@ export function describeAgentCliThinkingLevelSource(source: AgentCliThinkingLeve
     case 'escalation':
       return 'the AI loop escalation thinking level';
     default:
-      return 'the workspace default thinking level';
+      return 'the user default thinking level';
   }
 }
 
@@ -611,7 +615,7 @@ export function agentCliThinkingLevelSourceLabel(source: AgentCliThinkingLevelSo
     case 'escalation':
       return 'AI loop escalation thinking level';
     default:
-      return 'Workspace default thinking level';
+      return 'User default thinking level';
   }
 }
 

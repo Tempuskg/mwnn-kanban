@@ -689,6 +689,46 @@ suite('board loop run', () => {
     assert.equal(board.findCard(cardId).acceptanceCriteria, '- [x] A criterion');
   });
 
+  test('integrates a finished implementation (e.g. a worktree merge) before advancing it', async () => {
+    const { state, cardId } = boardWithCard([...FULL_COLUMNS], 2, 'Build the feature', { kind: 'ai' });
+    const board = fakeBoard(state);
+    const { gateways, log } = instantGateways(board);
+    const integrated: string[] = [];
+
+    await runBoardLoop(board.store, {
+      ...gateways,
+      integrateCard: async (card) => {
+        integrated.push(`${card.id}@${board.columnTitleOf(card.id)}`);
+        return true;
+      },
+    }, neverCancelled(), { pollIntervalMs: 0 });
+
+    assert.deepEqual(log.dispatched, [cardId]);
+    // Merged while still in the work column, then moved on exactly as before.
+    assert.deepEqual(integrated, [`${cardId}@In Progress`]);
+    assert.equal(board.columnTitleOf(cardId), 'Verify');
+  });
+
+  test('leaves a card in its work column when integrating its work is blocked', async () => {
+    const { state, cardId } = boardWithCard([...FULL_COLUMNS], 2, 'Build the feature', { kind: 'ai' });
+    const board = fakeBoard(state);
+    const { gateways } = instantGateways(board);
+
+    const summary = await runBoardLoop(board.store, {
+      ...gateways,
+      integrateCard: async (card) => {
+        await board.store.appendActivity(card.id, 'Merge conflict.\nSTATUS: BLOCKED: merge conflict on branch mwnn/x in a.js');
+        return false;
+      },
+    }, neverCancelled(), { pollIntervalMs: 0 });
+
+    assert.equal(board.columnTitleOf(cardId), 'In Progress');
+    assert.deepEqual(summary.advanced, []);
+    assert.deepEqual(summary.skipped, ['Build the feature']);
+    assert.doesNotMatch(board.findCard(cardId).activity ?? '', /AI loop advanced this card/);
+    assert.equal(board.findCard(cardId).acceptanceCriteria, '- [ ] A criterion');
+  });
+
   test('uses completed acceptance criteria and a legacy Verify title to finish a hand-off', async () => {
     const { state: initialState, cardId } = boardWithCard([...FULL_COLUMNS], 2, 'Already implemented', { kind: 'ai' });
     const state: BoardState = {

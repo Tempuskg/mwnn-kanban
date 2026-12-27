@@ -55,7 +55,7 @@ export function parseSkillDocument(slug: string, raw: string): SkillSource {
   };
 }
 
-/** Where a skill file lives for a given environment (except Codex, which shares AGENTS.md). */
+/** Where a skill file lives in the workspace for a given environment. */
 export function skillFilePath(env: AiEnvironment, slug: string): string {
   switch (env) {
     case 'copilot':
@@ -65,15 +65,12 @@ export function skillFilePath(env: AiEnvironment, slug: string): string {
     case 'cursor':
       return `.cursor/rules/${slug}.mdc`;
     case 'codex':
-      return 'AGENTS.md';
+      return `.agents/skills/${slug}/SKILL.md`;
   }
 }
 
 /** The paths an agent working in `env` should read to find the installed skills. */
 export function referencePathsForEnv(env: AiEnvironment, slugs: readonly string[]): string[] {
-  if (env === 'codex') {
-    return ['AGENTS.md'];
-  }
   return slugs.map((slug) => skillFilePath(env, slug));
 }
 
@@ -109,17 +106,32 @@ export function renderCursorRule(skill: SkillSource): string {
   ].join('\n');
 }
 
-/** The body of our managed section for Codex AGENTS.md (both skills inlined). */
-export function renderAgentsSection(skills: readonly SkillSource[]): string {
-  const parts = [
+/** Codex `.agents/skills/<slug>/SKILL.md`, at either scope. */
+export function renderCodexSkill(skill: SkillSource): string {
+  return renderClaudeSkill(skill);
+}
+
+/**
+ * The body of our managed section for Codex AGENTS.md. AGENTS.md is loaded into
+ * every run, so this only points at the skill files. Codex may list skills by
+ * name and location alone, so the pointer also says when to read each one.
+ */
+export function renderAgentsSection(skills: readonly SkillSource[], location: SkillsInstallLocation): string {
+  const root = location === 'user' ? '~/' : '';
+  return [
     '## MWNN Kanban skills',
     '',
-    'Guidance for importing plans into, and authoring cards for, the MWNN Kanban board.',
-  ];
-  for (const skill of skills) {
-    parts.push('', `### ${skill.name}`, '', skill.body);
-  }
-  return parts.join('\n');
+    'Before you create, move or edit an MWNN card file (`.mwnn/cards/*.md`, or the configured board folder), read the MWNN Card Authoring skill file in full. Open these files only when they apply:',
+    '',
+    ...skills.map(
+      (skill) => `- **${skill.name}** (\`${root}${skillFilePath('codex', skill.slug)}\`): ${firstSentence(skill.description)}`,
+    ),
+  ].join('\n');
+}
+
+/** The leading sentence; a period before a lowercase word (`e.g. this`) does not end it. */
+function firstSentence(text: string): string {
+  return text.match(/^.*?\.(?=\s+[A-Z]|$)/)?.[0] ?? text;
 }
 
 /**
@@ -148,8 +160,9 @@ export function upsertManagedBlock(existing: string, inner: string, marker: stri
 
 /**
  * Plan every file write needed to install `skills` for the given `envs`.
- * Dedicated per-tool files are rendered outright; Codex shares AGENTS.md via a
- * managed block folded into `existingAgentsMd` (its current content, if any).
+ * Per-tool files are rendered outright. Codex also gets a managed pointer block
+ * folded into `existingAgentsMd` (its current content, if any), planned after the
+ * skill files so a failed write never leaves a pointer to a missing file.
  */
 export function planSkillInstallation(
   skills: readonly SkillSource[],
@@ -165,16 +178,16 @@ export function planSkillInstallation(
   };
 
   for (const env of dedupe(envs)) {
-    if (env === 'codex') {
-      writes.push({ path: 'AGENTS.md', content: upsertManagedBlock(existingAgentsMd ?? '', renderAgentsSection(skills)) });
-      referencePathsByEnv.codex.push('AGENTS.md');
-      continue;
-    }
-
     for (const skill of skills) {
       const path = skillFilePath(env, skill.slug);
-      writes.push({ path, content: renderEnvFile(env, skill) });
+      writes.push({ path, content: renderWorkspaceSkill(env, skill) });
       referencePathsByEnv[env].push(path);
+    }
+    if (env === 'codex') {
+      writes.push({
+        path: 'AGENTS.md',
+        content: upsertManagedBlock(existingAgentsMd ?? '', renderAgentsSection(skills, 'workspace')),
+      });
     }
   }
 
@@ -223,13 +236,14 @@ export function userCodexAgentsPath(folders: UserSkillFolders): string {
  * Where a skill lives at user level for `env`, or `undefined` when the tool has
  * no file-based user location (Cursor keeps user rules in its settings UI).
  */
+export function userSkillFilePath(env: Exclude<AiEnvironment, 'cursor'>, slug: string, folders: UserSkillFolders): string;
+export function userSkillFilePath(env: AiEnvironment, slug: string, folders: UserSkillFolders): string | undefined;
 export function userSkillFilePath(env: AiEnvironment, slug: string, folders: UserSkillFolders): string | undefined {
   switch (env) {
     case 'copilot':
     case 'claude-code':
-      return userSkillMdPath(env, slug, folders);
     case 'codex':
-      return userCodexAgentsPath(folders);
+      return userSkillMdPath(env, slug, folders);
     case 'cursor':
       return undefined;
   }
@@ -243,9 +257,6 @@ export function userReferencePathsForEnv(
 ): string[] {
   if (env === 'cursor') {
     return [];
-  }
-  if (env === 'codex') {
-    return [userCodexAgentsPath(folders)];
   }
   return slugs.map((slug) => userSkillMdPath(env, slug, folders));
 }
@@ -308,8 +319,8 @@ export function refreshManagedBlock(
 /**
  * Plan every user-level file write needed to install `skills` for `envs`.
  * Mirrors `planSkillInstallation`, but targets the user's home folder: Codex
- * gets a managed block folded into `existingCodexAgentsMd`, and Cursor is
- * reported as skipped because it has no file-based user rules.
+ * also gets a managed pointer block folded into `existingCodexAgentsMd` (planned
+ * after its skill files), and Cursor is reported as skipped because it has no file-based user rules.
  */
 export function planUserSkillInstallation(
   skills: readonly SkillSource[],
@@ -332,25 +343,27 @@ export function planUserSkillInstallation(
       continue;
     }
 
-    if (env === 'codex') {
-      const path = userCodexAgentsPath(folders);
-      writes.push({ path, content: upsertManagedBlockPreserving(existingCodexAgentsMd ?? '', renderAgentsSection(skills)) });
-      referencePathsByEnv.codex.push(path);
-      continue;
-    }
-
     for (const skill of skills) {
       const path = userSkillMdPath(env, skill.slug, folders);
-      writes.push({ path, content: env === 'copilot' ? renderCopilotSkill(skill) : renderClaudeSkill(skill) });
+      writes.push({ path, content: renderUserSkill(env, skill) });
       referencePathsByEnv[env].push(path);
+    }
+    if (env === 'codex') {
+      writes.push({
+        path: userCodexAgentsPath(folders),
+        content: upsertManagedBlockPreserving(existingCodexAgentsMd ?? '', renderAgentsSection(skills, 'user')),
+      });
     }
   }
 
   return { writes, referencePathsByEnv, skippedEnvs };
 }
 
-/** Home-relative folder holding each SKILL.md-format tool's user-level skills. */
-const USER_SKILL_ROOTS = { copilot: '.copilot', 'claude-code': '.claude' } as const;
+/**
+ * Home-relative folder holding each SKILL.md-format tool's user-level skills.
+ * Codex reads `~/.agents/skills`, which `CODEX_HOME` does not move.
+ */
+const USER_SKILL_ROOTS = { copilot: '.copilot', codex: '.agents', 'claude-code': '.claude' } as const;
 
 function userSkillMdPath(env: keyof typeof USER_SKILL_ROOTS, slug: string, folders: UserSkillFolders): string {
   return joinPath(folders.home, USER_SKILL_ROOTS[env], 'skills', slug, 'SKILL.md');
@@ -362,7 +375,8 @@ function joinPath(base: string, ...segments: string[]): string {
   return [base.replace(/[\\/]+$/, ''), ...segments].join(separator);
 }
 
-function renderEnvFile(env: Exclude<AiEnvironment, 'codex'>, skill: SkillSource): string {
+/** A skill in the format `env` reads from the workspace. */
+export function renderWorkspaceSkill(env: AiEnvironment, skill: SkillSource): string {
   switch (env) {
     case 'copilot':
       return renderCopilotInstruction(skill);
@@ -370,6 +384,20 @@ function renderEnvFile(env: Exclude<AiEnvironment, 'codex'>, skill: SkillSource)
       return renderClaudeSkill(skill);
     case 'cursor':
       return renderCursorRule(skill);
+    case 'codex':
+      return renderCodexSkill(skill);
+  }
+}
+
+/** A skill in the format `env` reads from the user's home folder. */
+export function renderUserSkill(env: Exclude<AiEnvironment, 'cursor'>, skill: SkillSource): string {
+  switch (env) {
+    case 'copilot':
+      return renderCopilotSkill(skill);
+    case 'claude-code':
+      return renderClaudeSkill(skill);
+    case 'codex':
+      return renderCodexSkill(skill);
   }
 }
 

@@ -64,31 +64,23 @@ function inputField(id: string, label: string, suggestions: readonly string[], v
   return { wrapper, input };
 }
 
-function providerList(provider: AgentCliSettingsPanelProvider, list: AgentCliPanelList, current: AgentCliSettingsPanelState): HTMLElement {
+function providerList(provider: AgentCliSettingsPanelProvider, list: AgentCliPanelList): HTMLElement {
   const models = list === 'models';
   const names = models ? provider.models : provider.thinkingLevels;
-  const lower = models ? provider.inheritedModels : provider.inheritedThinkingLevels;
   const suggested = models ? provider.suggestedModels : provider.suggestedThinkingLevels;
   const section = element('div');
   section.className = 'provider-list';
-  section.append(element('h3', models ? 'Models' : 'Thinking levels'));
+  section.append(element('h4', models ? 'Models' : 'Thinking levels'));
   if (!models && !provider.thinkingApplied) {
     const note = element('p', 'Not applied by this CLI. Cursor runs at its default effort.');
     note.className = 'muted';
     section.append(note);
   }
   const edit = (action: 'add' | 'remove' | 'makeDefault' | 'clear', name: string): void => send({
-    type: 'settingsListEdit', scope: current.scope, provider: provider.id, list, action, name,
+    type: 'settingsListEdit', provider: provider.id, list, action, name,
   });
   if (names.length === 0) {
-    section.append(element('p', `No ${models ? 'models' : 'thinking levels'} in this scope.`));
-    if (lower.length > 0) {
-      const inherited = element('p', `Inherited from ${current.inheritedScope}: ${lower.join(', ')} (first ${models ? 'is the default' : 'is in use'}).`);
-      inherited.className = 'inherited';
-      section.append(inherited);
-    } else {
-      section.append(element('p', 'CLI default'));
-    }
+    section.append(element('p', `No ${models ? 'models' : 'thinking levels'} listed. This CLI runs at its own default.`));
   } else {
     const entries = element('ol');
     for (const [index, name] of names.entries()) {
@@ -122,7 +114,7 @@ function providerList(provider: AgentCliSettingsPanelProvider, list: AgentCliPan
     if (names.length > 0) {
       form.append(button('Clear', () => edit('clear', '')));
     }
-    const note = element('p', `Clear removes this scope's level; ${lower.length > 0 ? 'inherited settings apply' : 'the CLI default applies'} when no lower scope sets one.`);
+    const note = element('p', 'Clear removes these levels for every project; the CLI default then applies.');
     note.className = 'muted';
     form.append(note);
   }
@@ -202,8 +194,12 @@ function render(current: AgentCliSettingsPanelState): void {
     return;
   }
   const drafts = new Map<string, string>();
+  // List drafts belong to the User lists, so they survive a scope change; stage
+  // drafts belong to the scope they were typed in.
+  root.querySelectorAll<HTMLInputElement>('input[data-draft]')
+    .forEach((input) => drafts.set(input.id, input.value));
   if (renderedScope === current.scope) {
-    root.querySelectorAll<HTMLInputElement>('input[data-draft], input[data-stage-draft]')
+    root.querySelectorAll<HTMLInputElement>('input[data-stage-draft]')
       .forEach((input) => drafts.set(input.id, input.value));
   }
   renderedScope = current.scope;
@@ -212,7 +208,7 @@ function render(current: AgentCliSettingsPanelState): void {
   root.append(element('h1', 'Agent CLI Models'));
   const scopeRow = element('div');
   scopeRow.className = 'scope-row';
-  const caption = element('label', 'Settings scope');
+  const caption = element('label', 'Scope for CLI access and stage overrides');
   caption.htmlFor = 'scope';
   const select = element('select');
   select.id = 'scope';
@@ -224,7 +220,7 @@ function render(current: AgentCliSettingsPanelState): void {
     select.append(option);
   }
   select.addEventListener('change', () => send({ type: 'settingsScope', scope: select.value === 'workspace' ? 'workspace' : 'user' }));
-  scopeRow.append(caption, select, element('span', 'Edits are saved only to this scope. Inherited values are read-only.'));
+  scopeRow.append(caption, select, element('span', 'CLI access and stage override edits are saved only to this scope; inherited values are read-only. Models and thinking levels do not use it.'));
   root.append(scopeRow);
   if (current.error) {
     const error = element('p', current.error);
@@ -233,12 +229,19 @@ function render(current: AgentCliSettingsPanelState): void {
     root.append(error);
   }
   root.append(cliAccessSection(current));
+  const lists = element('section');
+  lists.className = 'user-lists';
+  lists.append(
+    element('h2', 'Models and thinking levels'),
+    element('p', 'Saved to your User settings, so these lists apply to every project. The scope selected above does not affect them.'),
+  );
+  root.append(lists);
   const providers = element('div');
   providers.className = 'providers';
   for (const provider of current.providers) {
     const section = element('section');
     section.className = 'provider';
-    section.append(element('h2', provider.label), providerList(provider, 'models', current), providerList(provider, 'thinkingLevels', current));
+    section.append(element('h3', provider.label), providerList(provider, 'models'), providerList(provider, 'thinkingLevels'));
     providers.append(section);
   }
   root.append(providers);

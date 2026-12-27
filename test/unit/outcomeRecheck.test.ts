@@ -3,6 +3,9 @@ import * as assert from 'node:assert/strict';
 import { suite, test } from 'node:test';
 import {
   AGENT_CLI_LABELS,
+  formatAgentCliCardModelEntry,
+  formatAgentCliOrchestratedCardStartEntry,
+  formatOrchestratorNotStartedEntry,
   runAgentCliCardHandoff,
   type AgentCliCardHandoffOptions,
   type AgentCliHandoffKind,
@@ -105,6 +108,17 @@ async function handoff(
     cwd: '/project', store, signal: new AbortController().signal }, handoffOptions);
 }
 
+/** The same run as `stuckEntries`, in the shorter entries written now. */
+function shortStuckEntries(stage: 'implementation' | 'verification', completion: string, failure = LEGACY_FAILURE): string[] {
+  return [
+    `${formatAgentCliOrchestratedCardStartEntry('dispatch-mwdvo7l8-3', 'Cursor Agent CLI Other', stage,
+      new Date('2026-12-26T18:25:02.828Z'), 'usage unknown, used until it stops accepting work')}`,
+    `### 2026-12-26 - Re-verified (Cursor Agent)\n- Evidence: dotnet test passed.\n${completion}`,
+    formatAgentCliCardModelEntry(['Composer 2'], undefined, new Date('2026-12-26T18:26:12.000Z')),
+    `### 2026-12-26T18:26:13.157Z - Cursor Agent CLI Other ${stage} handoff failed\n${failure}`,
+  ];
+}
+
 suite('stuck outcome detection', () => {
   const card = (entries: string[]): Card => ({ id: 'card-x', title: 'Task', createdAt: 1,
     description: 'Log every send.', acceptanceCriteria: '- [x] Rows', activity: entries.join('\n\n') });
@@ -121,6 +135,33 @@ suite('stuck outcome detection', () => {
     assert.equal(isStuckOnVerificationProfile(card(stuckEntries('implementation', 'STATUS: DONE', failure)), 'implementation', current), true);
     const changed = `Verification profile ${reason} is invalid: bad.\nRequirements digest: ${'0'.repeat(64)}`;
     assert.equal(isStuckOnVerificationProfile(card(stuckEntries('implementation', 'STATUS: DONE', changed)), 'implementation', current), false);
+  });
+
+  test('old, new and mixed entries are recognized alike', () => {
+    const cases = [
+      ['STATUS: DONE', 'implementation', LEGACY_FAILURE, true],
+      ['VERIFY: PASS', 'verification', LEGACY_FAILURE, true],
+      ['STATUS: BLOCKED: needs review', 'implementation', LEGACY_FAILURE, false],
+      ['VERIFY: FAIL: wrong rows', 'verification', LEGACY_FAILURE, false],
+      ['STATUS: DONE', 'implementation', 'Independent check tests failed.', false],
+    ] as const;
+    for (const [completion, stage, failure, expected] of cases) {
+      const old = stuckEntries(stage, completion, failure);
+      const short = shortStuckEntries(stage, completion, failure);
+      const otherStage = stage === 'implementation' ? 'verification' : 'implementation';
+      for (const entries of [old, short, [...old, ...short], [...short, ...old]]) {
+        assert.equal(isStuckOnVerificationProfile(card(entries), stage, current), expected, `${completion} / ${failure}`);
+        assert.equal(isStuckOnVerificationProfile(card(entries), otherStage, current), false);
+      }
+      // A newer short start entry resets an older stuck run, whichever way that run was written.
+      assert.equal(isStuckOnVerificationProfile(card([...old, short[0]!]), stage, current), false);
+    }
+  });
+
+  test('a chosen CLI that never started does not count as a new run', () => {
+    const entries = [...stuckEntries('implementation', 'STATUS: DONE'),
+      formatOrchestratorNotStartedEntry('OpenAI Codex CLI', 'implementation', '50% left, most remaining', 'the run was stopped first.')];
+    assert.equal(isStuckOnVerificationProfile(card(entries), 'implementation', current), true);
   });
 
   test('other failures, blockers, missing completion and a different stage are not eligible', () => {

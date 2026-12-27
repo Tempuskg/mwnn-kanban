@@ -1,12 +1,10 @@
 import * as assert from 'node:assert/strict';
 import { suite, test } from 'node:test';
 import {
-  availableRecoveryScopes,
   buildModelRecoveryWrites,
   isRecoverableModelRejection,
   modelRecoverySuggestions,
   providerSupportsThinkingLevel,
-  recoveryScopeWriteTarget,
   recoveryUpdatesCardFrontmatter,
   thinkingRecoverySuggestions,
 } from '../../src/agentCliModelRecovery';
@@ -39,27 +37,8 @@ suite('agentCliModelRecovery: classification', () => {
   });
 });
 
-suite('agentCliModelRecovery: scope write targets', () => {
-  test('workspace scope writes ConfigurationTarget.Workspace via workspaceValue', () => {
-    assert.deepEqual(recoveryScopeWriteTarget('workspace'), {
-      configurationTarget: 'Workspace',
-      inspectField: 'workspaceValue',
-    });
-  });
-
-  test('user scope writes ConfigurationTarget.Global via globalValue', () => {
-    assert.deepEqual(recoveryScopeWriteTarget('user'), {
-      configurationTarget: 'Global',
-      inspectField: 'globalValue',
-    });
-  });
-
-  test('workspace is offered only when a folder is available', () => {
-    assert.deepEqual(availableRecoveryScopes(true), ['workspace', 'user']);
-    assert.deepEqual(availableRecoveryScopes(false), ['user']);
-  });
-
-  test('buildModelRecoveryWrites patches only the chosen provider in one scope', () => {
+suite('agentCliModelRecovery: settings patches', () => {
+  test('buildModelRecoveryWrites patches only the chosen provider', () => {
     const modelsValue = { codex: ['stale-model'], copilot: ['auto'] };
     const thinkingValue = { codex: 'low', cursor: 'high' };
     const writes = buildModelRecoveryWrites(
@@ -81,7 +60,7 @@ suite('agentCliModelRecovery: scope write targets', () => {
       codex: ['high', 'low'],
       cursor: 'high',
     });
-    // Inputs are not mutated; the other scope's values are never in play here.
+    // Inputs are not mutated.
     assert.deepEqual(modelsValue, { codex: ['stale-model'], copilot: ['auto'] });
     assert.deepEqual(thinkingValue, { codex: 'low', cursor: 'high' });
   });

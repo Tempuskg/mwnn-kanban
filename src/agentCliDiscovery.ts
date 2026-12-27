@@ -423,9 +423,9 @@ export interface AgentCliProviderPlan {
 }
 
 export interface AgentCliPopulatePlan {
-  /** The new `agentCliModels` object for the chosen scope. */
+  /** The new User `agentCliModels` object. */
   readonly models: Record<string, unknown>;
-  /** The new `agentCliThinkingLevels` object for the chosen scope. */
+  /** The new User `agentCliThinkingLevels` object. */
   readonly thinkingLevels: Record<string, unknown>;
   readonly providers: readonly AgentCliProviderPlan[];
   /** Whether writing would change either setting at all. */
@@ -442,9 +442,8 @@ export function combineAgentCliLists(
 }
 
 /**
- * Plan both settings from the values currently stored in the scope being
- * written (not the effective values, so a user-level list is never copied into
- * the workspace). Keys this plan does not own - providers it has nothing for,
+ * Plan both settings from the values currently stored in User settings, the
+ * only scope they are read from. Keys this plan does not own - providers it has nothing for,
  * or thinking levels for a CLI without effort support - are carried over
  * unchanged, and no provider is ever written an empty list.
  */

@@ -2,7 +2,7 @@
   "name": "mwnn-kanban",
   "displayName": "MWNN Kanban: Markdown Board for AI Agents",
   "description": "Kanban board in VS Code stored as one Markdown file per card in your repo. Assign cards to Copilot, Codex, Claude Code, or Cursor agents and run an AI board loop. Board and card records are not sent to MWNN.",
-  "version": "1.0.30",
+  "version": "1.0.31",
   "icon": "media/icon.png",
   "publisher": "darrenjmcleod",
   "license": "MIT",
@@ -116,6 +116,11 @@
       {
         "command": "mwnn-kanban.stopBoardLoop",
         "title": "Stop AI Loop",
+        "category": "MWNN Kanban"
+      },
+      {
+        "command": "mwnn-kanban.resolveAiLoopWorktree",
+        "title": "Merge or Discard AI Loop Worktree",
         "category": "MWNN Kanban"
       },
       {
@@ -277,8 +282,8 @@
             "user"
           ],
           "enumDescriptions": [
-            "Opt in to install the MWNN skills into the workspace (.github/instructions, .claude/skills, .cursor/rules, and a managed block in AGENTS.md) so they are checked in with the repo.",
-            "Default. Install the MWNN skills into each AI tool's user-level folder (~/.claude/skills, ~/.copilot/skills, and a managed block in $CODEX_HOME/AGENTS.md or ~/.codex/AGENTS.md) so nothing is added to the repo. Cursor has no file-based user rules and is skipped."
+            "Opt in to install the MWNN skills into the workspace (.github/instructions, .claude/skills, .cursor/rules, and for Codex .agents/skills plus a short managed block in AGENTS.md that points to those files) so they are checked in with the repo.",
+            "Default. Install the MWNN skills into each AI tool's user-level folder (~/.claude/skills, ~/.copilot/skills, and for Codex ~/.agents/skills plus a short managed block in $CODEX_HOME/AGENTS.md or ~/.codex/AGENTS.md that points to those files) so nothing is added to the repo. Cursor has no file-based user rules and is skipped."
           ],
           "markdownDescription": "Where `MWNN Kanban: Import Plan` installs the bundled MWNN skills before handing the plan to an AI agent. Defaults to `user`, which installs into each AI tool's user-level folder and adds nothing to the repo. Set `workspace` to install the skills into the workspace so they are checked in with the repo. MWNN skill files already in the workspace are left alone in `user` mode.",
           "scope": "resource"
@@ -433,7 +438,7 @@
           "type": "number",
           "default": 1,
           "minimum": 1,
-          "markdownDescription": "How many cards one AI board loop run (with an agent CLI) may work on at the same time. `1` (the default) runs one card at a time, exactly as before. Without a Pro licence or live trial the loop runs at most **2** cards in parallel whatever this says; Pro can raise the cap up to the implementation column's WIP limit. The implementation column's WIP limit, when set, also bounds it. **Warning:** concurrent runs share this workspace's working tree, so two agents can edit the same files, run builds over each other, or commit each other's changes. Prefer cards that touch separate files. Editor chat hand-offs always run one at a time. Manually starting Run Card with AI on several cards is unaffected.",
+          "markdownDescription": "How many cards one AI board loop run (with an agent CLI) may work on at the same time. `1` (the default) runs one card at a time, exactly as before. Without a Pro licence or live trial the loop runs at most **2** cards in parallel whatever this says; Pro can raise the cap up to the implementation column's WIP limit. The implementation column's WIP limit, when set, also bounds it. With Pro in a git repository, each concurrent card gets its own git worktree. **Warning:** otherwise concurrent runs share this workspace's working tree, so two agents can edit the same files, run builds over each other, or commit each other's changes. Prefer cards that touch separate files. Editor chat hand-offs always run one at a time. Manually starting Run Card with AI on several cards is unaffected.",
           "scope": "resource"
         },
         "mwnn-kanban.aiLoopMaxDispatches": {
@@ -592,7 +597,7 @@
         "mwnn-kanban.agentCliModels": {
           "type": "object",
           "default": {},
-          "markdownDescription": "Model names for each agent CLI used by 'Run Card with AI' and the AI board loop. The **first** entry for a CLI is the model that CLI runs when a card names no model for that CLI; the remaining entries are that CLI's other known models, offered when choosing a card's model. Model names are CLI-specific and are passed through to the CLI unchanged, so spell each one the way that CLI accepts it. Leave a CLI out to let it run its own default model.",
+          "markdownDescription": "Set this in **User** settings: the lists are per user and apply to every project, and Workspace or folder values are ignored. Model names for each agent CLI used by 'Run Card with AI' and the AI board loop. The **first** entry for a CLI is the model that CLI runs when a card names no model for that CLI; the remaining entries are that CLI's other known models, offered when choosing a card's model. Model names are CLI-specific and are passed through to the CLI unchanged, so spell each one the way that CLI accepts it. Leave a CLI out to let it run its own default model.",
           "properties": {
             "copilot": {
               "type": "array",
@@ -648,7 +653,7 @@
                 "object",
                 "string"
               ],
-              "description": "Model for the definition stage, which fills in a card's Description and acceptance criteria. A short reasoning task that does not edit the workspace. A legacy string applies to every CLI; prefer a map of CLI-specific names.",
+              "description": "Model for the definition stage, which fills in a card's Description and acceptance criteria and, in the AI loop, decides whether AI or a person does a card with no assignee. A short reasoning task that does not edit the workspace. A legacy string applies to every CLI; prefer a map of CLI-specific names.",
               "properties": {
                 "copilot": {
                   "type": "string",
@@ -683,7 +688,7 @@
                 "object",
                 "string"
               ],
-              "description": "Model for the triage stage, which decides whether a card is doable as written. A short reasoning task that does not edit the workspace. A legacy string applies to every CLI; prefer a map of CLI-specific names.",
+              "description": "Model for the triage stage, which decides whether a card is doable as written. Used only when a separate triage run is needed: the card was already defined, or its definition run left no valid assignee. A short reasoning task that does not edit the workspace. A legacy string applies to every CLI; prefer a map of CLI-specific names.",
               "properties": {
                 "copilot": {
                   "type": "string",
@@ -790,7 +795,7 @@
         "mwnn-kanban.agentCliThinkingLevels": {
           "type": "object",
           "default": {},
-          "markdownDescription": "Thinking level (reasoning effort) for each agent CLI used by 'Run Card with AI' and the AI board loop. A second, independent axis of model selection: it says how hard the agent should think, not which model runs. Levels are CLI-specific and are passed through unchanged, so spell each one the way that CLI accepts it. A card's own `thinkingLevel.<provider>` wins, then `#mwnn-kanban.agentCliStageThinkingLevels#`, then this setting, then whatever effort that CLI runs at by default. Copilot CLI accepts `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`; OpenAI Codex CLI accepts `minimal`, `low`, `medium`, or `high`; Claude Code CLI accepts `low`, `medium`, `high`, `xhigh`, or `max`. Cursor Agent CLI does not accept an effort argument; a level set for it is reported on the card and the run proceeds at its default effort without failing. Each CLI takes one level, or a list whose first entry is the level used and whose other entries are offered as suggestions in the card's thinking field. `MWNN Kanban: Populate Agent CLI Models and Thinking Levels` can fill this from the installed CLIs. Leave a CLI out for unchanged behavior.",
+          "markdownDescription": "Set this in **User** settings: the levels are per user and apply to every project, and Workspace or folder values are ignored. Thinking level (reasoning effort) for each agent CLI used by 'Run Card with AI' and the AI board loop. A second, independent axis of model selection: it says how hard the agent should think, not which model runs. Levels are CLI-specific and are passed through unchanged, so spell each one the way that CLI accepts it. A card's own `thinkingLevel.<provider>` wins, then `#mwnn-kanban.agentCliStageThinkingLevels#`, then this setting, then whatever effort that CLI runs at by default. Copilot CLI accepts `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`; OpenAI Codex CLI accepts `minimal`, `low`, `medium`, or `high`; Claude Code CLI accepts `low`, `medium`, `high`, `xhigh`, or `max`. Cursor Agent CLI does not accept an effort argument; a level set for it is reported on the card and the run proceeds at its default effort without failing. Each CLI takes one level, or a list whose first entry is the level used and whose other entries are offered as suggestions in the card's thinking field. `MWNN Kanban: Populate Agent CLI Models and Thinking Levels` can fill this from the installed CLIs. Leave a CLI out for unchanged behavior.",
           "properties": {
             "copilot": {
               "type": [
@@ -856,7 +861,7 @@
                 "object",
                 "string"
               ],
-              "description": "Thinking level for the definition stage, which fills in a card's Description and acceptance criteria. A short reasoning task that does not edit the workspace. A legacy string applies to every CLI; prefer a map of CLI-specific names.",
+              "description": "Thinking level for the definition stage, which fills in a card's Description and acceptance criteria and, in the AI loop, decides whether AI or a person does a card with no assignee. A short reasoning task that does not edit the workspace. A legacy string applies to every CLI; prefer a map of CLI-specific names.",
               "properties": {
                 "copilot": {
                   "type": "string",
@@ -891,7 +896,7 @@
                 "object",
                 "string"
               ],
-              "description": "Thinking level for the triage stage, which decides whether a card is doable as written. A short reasoning task that does not edit the workspace. A legacy string applies to every CLI; prefer a map of CLI-specific names.",
+              "description": "Thinking level for the triage stage, which decides whether a card is doable as written. Used only when a separate triage run is needed: the card was already defined, or its definition run left no valid assignee. A short reasoning task that does not edit the workspace. A legacy string applies to every CLI; prefer a map of CLI-specific names.",
               "properties": {
                 "copilot": {
                   "type": "string",
@@ -1162,6 +1167,12 @@
           "description": "Show observed tracked hours on board cards. Cards with no tracked time show nothing rather than 0h.",
           "scope": "application"
         },
+        "mwnn-kanban-pro.isolateAiLoopWithUncommittedChanges": {
+          "type": "boolean",
+          "default": true,
+          "description": "When the AI loop works on several cards at once, give each card its own git worktree even while this workspace has uncommitted changes. Agents then work from the last commit: they cannot touch your uncommitted changes, but cannot see them either. Turn off to run in the shared working tree until those changes are committed or stashed.",
+          "scope": "application"
+        },
         "mwnn-kanban-pro.queueDepth": {
           "type": "number",
           "default": 10,
@@ -1213,6 +1224,10 @@
         },
         {
           "command": "mwnn-kanban.stopBoardLoop",
+          "when": "config.mwnn-kanban.enableRunWithAI"
+        },
+        {
+          "command": "mwnn-kanban.resolveAiLoopWorktree",
           "when": "config.mwnn-kanban.enableRunWithAI"
         },
         {
@@ -1410,7 +1425,7 @@
     "smoke:populate-models": "node ./scripts/smoke-populate-models.cjs"
   },
   "dependencies": {
-    "@tempuskg/mwnn-kanban-pro": "^1.0.11"
+    "@tempuskg/mwnn-kanban-pro": "^1.0.12"
   },
   "devDependencies": {
     "@eslint/js": "^9.24.0",

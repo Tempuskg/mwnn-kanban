@@ -44,6 +44,8 @@ export interface PortfolioLoopProject {
   readonly projectName: string;
   readonly root: string;
   readonly boardFolder: string;
+  /** Additive: cards the Pro dispatcher withholds; the planner treats them as skipped. */
+  readonly excludeCardIds?: readonly string[];
 }
 export interface PortfolioLoopCard {
   readonly cardId: string;
@@ -153,14 +155,137 @@ export interface AiLoopConcurrencyCapabilityV1 {
   register(provider: AiLoopConcurrencyProviderV1): vscode.Disposable;
 }
 
+/**
+ * Pro-supplied CLI choice for concurrent orchestrated AI loop runs. The host
+ * consults the provider only while Pro is licensed or trialling, passing the
+ * Usage Orchestrator's eligible CLIs in ranking order with each one's
+ * remaining usage and the loop's other runs already using it. An answer that
+ * names no candidate, or a throw, keeps the first candidate.
+ */
+export interface AiLoopCliSpreadCandidateV1 {
+  readonly provider: string;
+  /** Omitted when the CLI's usage is unknown. */
+  readonly remainingPercent?: number;
+  /** Epoch milliseconds; omitted when no reset was reported. */
+  readonly resetsAt?: number;
+  readonly inFlight: number;
+}
+export interface AiLoopCliSpreadProviderV1 {
+  choose(request: { readonly candidates: readonly AiLoopCliSpreadCandidateV1[] }): string | undefined;
+}
+export interface AiLoopCliSpreadCapabilityV1 {
+  readonly version: 1;
+  /** Replaces any earlier provider; disposing unregisters it. */
+  register(provider: AiLoopCliSpreadProviderV1): vscode.Disposable;
+}
+
+/**
+ * Where a concurrent loop run's agent CLI works, supplied by Pro while licensed
+ * or trialling. `worktree`: spawn the CLI with `agentCwd` (a per-card git
+ * worktree on `branch`, created from HEAD) but keep reading and writing the
+ * card, its Activity and its `STATUS:` lines under `boardRoot`, the main
+ * workspace — so the prompt must name the card by its absolute path there.
+ * `shared`: the Free shared-tree behaviour; show `reason` to the user.
+ */
+export type AiLoopWorkspacePlanV1 =
+  | {
+      readonly kind: 'worktree';
+      readonly agentCwd: string;
+      readonly boardRoot: string;
+      readonly branch: string;
+      /** True when this call created it; false when an earlier run's worktree was reused. */
+      readonly created: boolean;
+    }
+  | { readonly kind: 'shared'; readonly reason: string };
+
+export type AiLoopWorktreeReleaseOutcomeV1 = 'merged' | 'discarded';
+
+export interface AiLoopStaleWorktreeV1 {
+  readonly cardId: string;
+  readonly path: string;
+  readonly branch?: string;
+  /** Git reports the directory is gone; `git worktree prune` would drop it. */
+  readonly missing: boolean;
+}
+
+/**
+ * Merge-back of a card's loop branch into the main workspace's current branch.
+ * `merged`: the branch is in, and `cleanup` is the `release` with outcome
+ * `merged`; a failed cleanup never undoes the merge. `conflict`: the merge was
+ * aborted, the main tree is as it was, the branch and worktree are kept.
+ * `failed`: nothing was merged, for example a dirty index, a detached HEAD, or
+ * local changes the merge would overwrite.
+ */
+export type AiLoopWorktreeMergeResultV1 =
+  | {
+      readonly kind: 'merged';
+      readonly branch: string;
+      /** The main workspace branch the work went into. */
+      readonly target: string;
+      /** True when the branch held nothing the main branch lacked. */
+      readonly alreadyMerged: boolean;
+      readonly cleanup: { readonly removed: boolean; readonly reason?: string };
+    }
+  | {
+      readonly kind: 'conflict';
+      readonly branch: string;
+      readonly target: string;
+      readonly files: readonly string[];
+      readonly worktreePath?: string;
+    }
+  | {
+      readonly kind: 'failed';
+      readonly branch: string;
+      readonly reason: string;
+      readonly worktreePath?: string;
+    };
+
+export interface AiLoopWorktreeProviderV1 {
+  /** Called before each concurrent launch; never throws (failures come back as `shared`). */
+  prepare(request: {
+    readonly workspaceRoot: string;
+    readonly cardId: string;
+  }): Promise<AiLoopWorkspacePlanV1>;
+  /** After the merge-back succeeded, or the user discarded the run. Never throws. */
+  release(request: {
+    readonly workspaceRoot: string;
+    readonly cardId: string;
+    readonly outcome: AiLoopWorktreeReleaseOutcomeV1;
+  }): Promise<{ readonly removed: boolean; readonly reason?: string }>;
+  /** On loop start: loop worktrees not owned by a live run, for the host to report. */
+  findStale(request: {
+    readonly workspaceRoot: string;
+    readonly activeCardIds: readonly string[];
+  }): Promise<readonly AiLoopStaleWorktreeV1[]>;
+  /**
+   * Additive; feature-detected. After a run reports `STATUS: DONE`: commits
+   * what the agent left uncommitted in the worktree (`message`), then merges
+   * the branch into the main workspace. Merges never overlap. Never throws.
+   */
+  merge?(request: {
+    readonly workspaceRoot: string;
+    readonly cardId: string;
+    readonly message: string;
+  }): Promise<AiLoopWorktreeMergeResultV1>;
+}
+export interface AiLoopWorktreeCapabilityV1 {
+  readonly version: 1;
+  /** Replaces any earlier provider; disposing unregisters it. */
+  register(provider: AiLoopWorktreeProviderV1): vscode.Disposable;
+}
+
 export interface ProFeatureCapabilities {
   readonly board?: BoardCapabilityV1;
+  /** Additive; Pro feature-detects it. Without it concurrent runs share one tree. */
+  readonly aiLoopWorktrees?: AiLoopWorktreeCapabilityV1;
   readonly portfolioAiLoop?: PortfolioAiLoopCapabilityV1;
   readonly copilotUsage?: CopilotUsageCapabilityV1;
   /** Additive; Pro feature-detects it. */
   readonly workflowLaunchGate?: WorkflowLaunchGateCapabilityV1;
   /** Additive; Pro feature-detects it. Older Pro packages leave the Free cap. */
   readonly aiLoopConcurrency?: AiLoopConcurrencyCapabilityV1;
+  /** Additive; Pro feature-detects it. Older Pro packages leave every slot on the top-ranked CLI. */
+  readonly aiLoopCliSpread?: AiLoopCliSpreadCapabilityV1;
 }
 
 export interface ProFeatureRegistrationContext {

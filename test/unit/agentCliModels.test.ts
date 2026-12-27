@@ -280,7 +280,7 @@ suite('workspace default model: dispatch', () => {
         ['exec', '--model', CODEX_DEFAULT, '--sandbox', 'workspace-write', '-'],
         `the ${kind} stage did not run on the workspace default`,
       );
-      assert.ok(board.activity(cardId).includes(`Workspace default model: ${CODEX_DEFAULT}.`));
+      assert.ok(board.activity(cardId).includes(`User default model: ${CODEX_DEFAULT}.`));
       // The default stays a default: nothing is written back into the card.
       assert.equal(cardPreferredModelFor(board.card(cardId), 'codex'), undefined);
     }
@@ -359,7 +359,7 @@ suite('workspace default model: dispatch', () => {
     assert.deepEqual(invocations[0]?.args, ['exec', '--sandbox', 'workspace-write', '-']);
     const activity = board.activity(cardId);
     assert.ok(!activity.includes('Card preferred model'));
-    assert.ok(!activity.includes('Workspace default model'));
+    assert.ok(!activity.includes('User default model'));
   });
 
   test('the credit fallback uses the replacement provider own default and records it', async () => {
@@ -432,12 +432,12 @@ suite('workspace default model: dispatch', () => {
     const activity = board.activity(cardId);
     assert.ok(
       activity.includes(
-        `${AGENT_CLI_LABELS['claude-code']} model: "${CLAUDE_DEFAULT}", from the workspace default model.`,
+        `${AGENT_CLI_LABELS['claude-code']} model: "${CLAUDE_DEFAULT}", from the user default model.`,
       ),
       'the switch entry must record the model the replacement took over on',
     );
-    assert.ok(activity.includes(`Workspace default model: ${CODEX_DEFAULT}.`));
-    assert.ok(activity.includes(`Workspace default model: ${CLAUDE_DEFAULT}.`));
+    assert.ok(activity.includes(`User default model: ${CODEX_DEFAULT}.`));
+    assert.ok(activity.includes(`User default model: ${CLAUDE_DEFAULT}.`));
   });
 
   test('a replacement provider with no configured default runs its own default model', async () => {
@@ -495,7 +495,7 @@ suite('workspace default model: dispatch', () => {
     });
     assert.ok(
       board.activity(cardId).includes(
-        `${AGENT_CLI_LABELS.cursor} model: "auto", from the workspace default model.`,
+        `${AGENT_CLI_LABELS.cursor} model: "auto", from the user default model.`,
       ),
     );
   });

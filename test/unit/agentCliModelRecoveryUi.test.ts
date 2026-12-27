@@ -34,7 +34,12 @@ const REQUEST: AgentCliModelRecoveryRequest = {
   modelSuggestions: ['gpt-5.5'],
   thinkingSuggestions: ['high'],
   thinkingSupported: true,
-  workspaceAvailable: true,
+};
+
+/** Both scopes hold values; only the User ones may be read. */
+const SETTINGS: Record<string, { globalValue: unknown; workspaceValue: unknown }> = {
+  agentCliModels: { globalValue: { codex: ['user-model'], copilot: ['auto'] }, workspaceValue: { codex: ['project-model'] } },
+  agentCliThinkingLevels: { globalValue: { codex: 'low' }, workspaceValue: { codex: 'max' } },
 };
 
 type Answer = { readonly label: string } | undefined;
@@ -42,12 +47,12 @@ type Answer = { readonly label: string } | undefined;
 /** Answers each prompt, in order, from `answers`; `'dismiss'` is Escape. */
 function ui(answers: readonly (Answer | string | 'dismiss')[]): {
   readonly deps: AgentCliModelRecoveryUiDeps;
-  readonly writes: string[];
+  readonly writes: { key: string; value: unknown; target: unknown }[];
   readonly warnings: string[];
   readonly statuses: string[];
   prompts: number;
 } {
-  const writes: string[] = [];
+  const writes: { key: string; value: unknown; target: unknown }[] = [];
   const warnings: string[] = [];
   const statuses: string[] = [];
   const state = { prompts: 0 };
@@ -68,9 +73,11 @@ function ui(answers: readonly (Answer | string | 'dismiss')[]): {
     statuses,
     get prompts() { return state.prompts; },
     deps: {
-      workspaceAvailable: () => true,
-      inspectScoped: () => undefined,
-      updateScoped: async (key, _value, scope) => { writes.push(`${key}@${scope}`); },
+      configuration: () => ({
+        inspect: (key) => SETTINGS[key],
+        // `true` is ConfigurationTarget.Global: User settings.
+        update: async (key, value, target) => { writes.push({ key, value, target }); },
+      }),
       pick: (async (items: readonly { readonly label: string }[]) => next(items)) as AgentCliModelRecoveryUiDeps['pick'],
       enter: async () => {
         const answer = answers[state.prompts];
@@ -112,15 +119,8 @@ suite('model recovery prompt dismissal', () => {
     assert.equal(h.prompts, 3);
   });
 
-  test('dismissing the settings-scope pick writes nothing', async () => {
-    const h = ui(['gpt-5.5', 'high', 'dismiss']);
-    assert.equal(await promptAndApplyModelRecovery(REQUEST, h.deps), undefined);
-    assert.deepEqual(h.writes, []);
-    assert.equal(h.prompts, 3);
-  });
-
   test('an abandoned attempt (aborted signal) writes nothing even after every prompt is answered', async () => {
-    const h = ui(['gpt-5.5', 'high', 'Workspace']);
+    const h = ui(['gpt-5.5', 'high']);
     const abandoned = new AbortController();
     const pending = promptAndApplyModelRecovery(REQUEST, h.deps, abandoned.signal);
     abandoned.abort();
@@ -130,12 +130,16 @@ suite('model recovery prompt dismissal', () => {
     assert.deepEqual(h.statuses, []);
   });
 
-  test('a live attempt still writes the chosen scope', async () => {
-    const h = ui(['gpt-5.5', 'high', 'Workspace']);
+  test('saves the model and level to User settings without asking for a scope', async () => {
+    const h = ui(['gpt-5.5', 'high']);
     const selection = await promptAndApplyModelRecovery(REQUEST, h.deps, new AbortController().signal);
 
-    assert.equal(selection?.model, 'gpt-5.5');
-    assert.equal(selection?.scope, 'workspace');
-    assert.ok(h.writes.includes('agentCliModels@workspace'));
+    assert.deepEqual(selection, { model: 'gpt-5.5', thinkingLevel: 'high' });
+    assert.equal(h.prompts, 2);
+    assert.deepEqual(h.writes, [
+      { key: 'agentCliModels', value: { codex: ['gpt-5.5', 'user-model'], copilot: ['auto'] }, target: true },
+      { key: 'agentCliThinkingLevels', value: { codex: ['high', 'low'] }, target: true },
+    ]);
+    assert.match(h.statuses[0] ?? '', /User settings for every project/);
   });
 });

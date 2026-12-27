@@ -5,10 +5,8 @@ import {
   referencePathsForEnv,
   refreshManagedBlock,
   renderAgentsSection,
-  renderClaudeSkill,
-  renderCopilotInstruction,
-  renderCopilotSkill,
-  renderCursorRule,
+  renderUserSkill,
+  renderWorkspaceSkill,
   skillFilePath,
   userCodexAgentsPath,
   userReferencePathsForEnv,
@@ -185,7 +183,7 @@ export async function tryInstallImportPlanSkills(
 
 export interface RefreshInstalledSkillsOptions {
   readonly skills: readonly SkillSource[];
-  readonly workspaceFs: Pick<FileSystemLike, 'exists' | 'readFile' | 'writeFile'>;
+  readonly workspaceFs: Pick<FileSystemLike, 'exists' | 'readFile' | 'writeFile' | 'createDirectory'>;
   readonly userFolders: UserSkillFolders;
   readonly userFs: UserFileIo;
   readonly log?: (message: string) => void;
@@ -198,103 +196,118 @@ function hasSameNormalizedContent(a: string, b: string): boolean {
   return a.replace(/\r\n?/g, '\n') === b.replace(/\r\n?/g, '\n');
 }
 
-function renderWorkspaceSkill(env: Exclude<AiEnvironment, 'codex'>, skill: SkillSource): string {
-  switch (env) {
-    case 'copilot':
-      return renderCopilotInstruction(skill);
-    case 'claude-code':
-      return renderClaudeSkill(skill);
-    case 'cursor':
-      return renderCursorRule(skill);
-  }
-}
-
 /**
  * Refresh every already-installed MWNN skill copy (workspace and user-level)
- * whose content differs from the current bundled render. Never creates a file,
- * folder, or managed block that does not already exist, and skips copies that
- * match modulo CRLF/LF line endings. Per-file read/write errors are logged and
- * do not abort the rest of the refresh.
+ * whose content differs from the current bundled render, and skips copies that
+ * match modulo CRLF/LF line endings. Never creates a file, folder, or managed
+ * block that does not already exist, with one exception: where an AGENTS.md
+ * already holds our managed block, the Codex skill files it points to are created
+ * when missing. They are written before the block, and if any of them fails the
+ * block is left as it was. Per-file read/write errors are logged and do not abort
+ * the rest of the refresh.
  */
 export async function refreshInstalledSkills(options: RefreshInstalledSkillsOptions): Promise<string[]> {
   const { skills, workspaceFs, userFolders, userFs } = options;
   const log = options.log ?? ((message: string) => console.warn(message));
   const refreshed: string[] = [];
-  const agentsSection = renderAgentsSection(skills);
 
-  const runTarget = async (targetPath: string, action: () => Promise<boolean>): Promise<void> => {
+  /** Runs `action`, which reports whether it wrote; returns false when it failed. */
+  const runTarget = async (targetPath: string, action: () => Promise<boolean>): Promise<boolean> => {
     try {
       if (await action()) {
         refreshed.push(targetPath);
       }
+      return true;
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error);
       log(`MWNN Kanban: failed to refresh skill copy at ${targetPath}: ${message}`);
+      return false;
     }
+  };
+
+  const refreshFile = (
+    io: UserFileIo,
+    targetPath: string,
+    expected: string,
+    createIfMissing: boolean,
+  ): Promise<boolean> =>
+    runTarget(targetPath, async () => {
+      const current = await io.read(targetPath);
+      if (current === undefined ? !createIfMissing : hasSameNormalizedContent(current, expected)) {
+        return false;
+      }
+      await io.write(targetPath, expected);
+      return true;
+    });
+
+  /** Refresh the Codex skill files, then the managed block in `agentsPath` that points to them. */
+  const refreshCodex = async (
+    io: UserFileIo,
+    agentsPath: string,
+    skillPath: (slug: string) => string,
+    location: SkillsInstallLocation,
+  ): Promise<void> => {
+    const section = renderAgentsSection(skills, location);
+    let hasBlock = false;
+    await runTarget(agentsPath, async () => {
+      const current = await io.read(agentsPath);
+      hasBlock = current !== undefined && refreshManagedBlock(current, section) !== undefined;
+      return false;
+    });
+
+    let skillsReady = true;
+    for (const skill of skills) {
+      const ok = await refreshFile(io, skillPath(skill.slug), renderWorkspaceSkill('codex', skill), hasBlock);
+      skillsReady = skillsReady && ok;
+    }
+    if (!hasBlock) {
+      return;
+    }
+    if (!skillsReady) {
+      log(`MWNN Kanban: left the MWNN block in ${agentsPath} unchanged because a skill file it needs could not be written.`);
+      return;
+    }
+
+    await runTarget(agentsPath, async () => {
+      const current = await io.read(agentsPath);
+      const updated = current === undefined ? undefined : refreshManagedBlock(current, section);
+      if (current === undefined || updated === undefined || hasSameNormalizedContent(current, updated)) {
+        return false;
+      }
+      await io.write(agentsPath, updated);
+      return true;
+    });
+  };
+
+  const workspaceIo: UserFileIo = {
+    read: async (path) => ((await workspaceFs.exists(path)) ? workspaceFs.readFile(path) : undefined),
+    write: async (path, content) => {
+      const separator = path.lastIndexOf('/');
+      if (separator !== -1) {
+        await workspaceFs.createDirectory(path.slice(0, separator));
+      }
+      await workspaceFs.writeFile(path, content);
+    },
   };
 
   for (const env of WORKSPACE_SKILL_ENVS) {
     for (const skill of skills) {
-      const targetPath = skillFilePath(env, skill.slug);
-      const expected = renderWorkspaceSkill(env, skill);
-      await runTarget(targetPath, async () => {
-        if (!(await workspaceFs.exists(targetPath))) {
-          return false;
-        }
-        const current = await workspaceFs.readFile(targetPath);
-        if (hasSameNormalizedContent(current, expected)) {
-          return false;
-        }
-        await workspaceFs.writeFile(targetPath, expected);
-        return true;
-      });
+      await refreshFile(workspaceIo, skillFilePath(env, skill.slug), renderWorkspaceSkill(env, skill), false);
     }
   }
-
-  await runTarget('AGENTS.md', async () => {
-    if (!(await workspaceFs.exists('AGENTS.md'))) {
-      return false;
-    }
-    const current = await workspaceFs.readFile('AGENTS.md');
-    const updated = refreshManagedBlock(current, agentsSection);
-    if (updated === undefined || hasSameNormalizedContent(current, updated)) {
-      return false;
-    }
-    await workspaceFs.writeFile('AGENTS.md', updated);
-    return true;
-  });
+  await refreshCodex(workspaceIo, 'AGENTS.md', (slug) => skillFilePath('codex', slug), 'workspace');
 
   for (const env of USER_SKILL_ENVS) {
     for (const skill of skills) {
-      const targetPath = userSkillFilePath(env, skill.slug, userFolders);
-      if (!targetPath) {
-        continue;
-      }
-      const expected = env === 'copilot' ? renderCopilotSkill(skill) : renderClaudeSkill(skill);
-      await runTarget(targetPath, async () => {
-        const current = await userFs.read(targetPath);
-        if (current === undefined || hasSameNormalizedContent(current, expected)) {
-          return false;
-        }
-        await userFs.write(targetPath, expected);
-        return true;
-      });
+      await refreshFile(userFs, userSkillFilePath(env, skill.slug, userFolders), renderUserSkill(env, skill), false);
     }
   }
-
-  const codexAgentsPath = userCodexAgentsPath(userFolders);
-  await runTarget(codexAgentsPath, async () => {
-    const current = await userFs.read(codexAgentsPath);
-    if (current === undefined) {
-      return false;
-    }
-    const updated = refreshManagedBlock(current, agentsSection);
-    if (updated === undefined || hasSameNormalizedContent(current, updated)) {
-      return false;
-    }
-    await userFs.write(codexAgentsPath, updated);
-    return true;
-  });
+  await refreshCodex(
+    userFs,
+    userCodexAgentsPath(userFolders),
+    (slug) => userSkillFilePath('codex', slug, userFolders),
+    'user',
+  );
 
   return refreshed;
 }

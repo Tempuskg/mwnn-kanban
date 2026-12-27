@@ -272,7 +272,12 @@ export function addColumn(state: BoardState, title: string): BoardState {
   return next;
 }
 
-export function addCard(state: BoardState, columnId: string, title: string): BoardState {
+export function addCard(
+  state: BoardState,
+  columnId: string,
+  title: string,
+  details: Pick<Card, 'description' | 'acceptanceCriteria' | 'assignee' | 'activity'> = {},
+): BoardState {
   const normalized = normalizeTitle(title);
   if (!normalized) {
     return cloneBoard(state);
@@ -282,7 +287,7 @@ export function addCard(state: BoardState, columnId: string, title: string): Boa
   const column = next.columns.find((c) => c.id === columnId);
   if (column) {
     const now = Date.now();
-    column.cards.push({ id: makeId('card'), title: normalized, createdAt: now, updatedAt: now });
+    column.cards.push({ ...details, id: makeId('card'), title: normalized, createdAt: now, updatedAt: now });
   }
   return next;
 }

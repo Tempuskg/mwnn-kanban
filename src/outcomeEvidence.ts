@@ -95,6 +95,11 @@ export type OutcomeEvidenceResult =
 export interface OutcomeEvidenceInput {
   readonly boardFolder?: string;
   readonly cwd: string;
+  /**
+   * Where the verification profile lives when the checks run in a worktree: the
+   * main workspace, whose profile may be uncommitted. Defaults to `cwd`.
+   */
+  readonly profileRoot?: string;
   readonly card: Card;
   readonly prompt: string;
   readonly stage: 'implementation' | 'verification';
@@ -370,8 +375,8 @@ type ProfileCapture =
   | { readonly kind: 'failed'; readonly reason: string };
 
 /** Read the profile, creating one only when the file does not exist. Never overwrites. */
-async function captureProfile(cwd: string, deps: OutcomeEvidenceDeps): Promise<ProfileCapture> {
-  const file = path.join(cwd, PROFILE_PATH);
+async function captureProfile(cwd: string, profileRoot: string, deps: OutcomeEvidenceDeps): Promise<ProfileCapture> {
+  const file = path.join(profileRoot, PROFILE_PATH);
   let text: string | undefined;
   let created = false;
   try {
@@ -411,6 +416,7 @@ export function createOutcomeEvidenceFactory(deps: OutcomeEvidenceDeps): Outcome
     const runId = deps.id();
     const attemptId = deps.id();
     const frozenRequirements = requirements(input.card);
+    const profileRoot = input.profileRoot ?? input.cwd;
     let initial: { revision: RevisionSnapshot; profileText: string; profile: VerificationProfile;
       instructions: string; packageText: string | null } | undefined;
     let preparationError = 'Verification inputs could not be captured.';
@@ -434,7 +440,7 @@ export function createOutcomeEvidenceFactory(deps: OutcomeEvidenceDeps): Outcome
       return JSON.stringify(contents);
     };
     try {
-      const capture = await captureProfile(input.cwd, deps);
+      const capture = await captureProfile(input.cwd, profileRoot, deps);
       if (capture.kind === 'failed') {
         preparationError = capture.reason;
       } else {
@@ -468,7 +474,7 @@ export function createOutcomeEvidenceFactory(deps: OutcomeEvidenceDeps): Outcome
             return { valid: false, reason: 'Acceptance criteria require human verification or lack independent check mappings.' };
           }
           const inputsUnchanged = async (): Promise<boolean> =>
-            await deps.readText(path.join(input.cwd, PROFILE_PATH)) === frozen.profileText
+            await deps.readText(path.join(profileRoot, PROFILE_PATH)) === frozen.profileText
             && await readPackage() === frozen.packageText
             && await readInstructions() === frozen.instructions;
           if (!await inputsUnchanged()) {

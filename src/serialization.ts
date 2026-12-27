@@ -262,6 +262,34 @@ export function repairCardText(text: string, context: CardRepairContext): CardRe
 }
 
 /**
+ * Drop an `assignee` value that is the only reason a card file does not parse,
+ * noting the removed value in Activity. Undefined when the file parses already
+ * or has another problem, so nothing else is ever rewritten.
+ */
+export function dropUnrecognizedAssignee(text: string, timestamp: Date = new Date()): string | undefined {
+  if (parsesWithout(() => parseCard(text))) {
+    return undefined;
+  }
+  const match = normalizeNewlines(text).match(/^---\n([\s\S]*?)\n---(?:\n|$)/);
+  const line = match?.[1]?.split('\n').find((candidate) => /^\s*assignee\s*:/.test(candidate));
+  if (line === undefined) {
+    return undefined;
+  }
+  try {
+    const document = parseCard(normalizeNewlines(text).replace(`${line}\n`, ''));
+    const value = line.slice(line.indexOf(':') + 1).trim() || '(empty)';
+    const entry = [
+      `### ${timestamp.toISOString()} - AI loop removed an unrecognized assignee`,
+      `While the card was being defined, its assignee was set to \`${value}\`, which is neither \`{ kind: ai }\` nor \`{ kind: human }\`.`,
+    ].join('\n');
+    document.card.activity = [document.card.activity, entry].filter(Boolean).join('\n\n');
+    return serializeCard(document);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * {@link parseFrontmatter}, but a line with no `:` is skipped instead of
  * rejecting the whole block - repair keeps every key it can read.
  */

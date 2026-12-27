@@ -2,7 +2,9 @@ import { randomUUID } from 'node:crypto';
 import * as fsPromises from 'node:fs/promises';
 import * as os from 'node:os';
 import * as vscode from 'vscode';
+import { populateUserAgentCliLists } from './agentCliPopulate';
 import { registerAgentCliSettingsPanel } from './agentCliSettingsPanel';
+import { offerAgentCliListMerge, readUserAgentCliList } from './agentCliUserLists';
 import { repairUnreadableCards } from './cardRepair';
 import { createAiLoopProgressOptions, createStatusBarProgressOptions } from './aiLoopProgress';
 import { createAiLoopPauseGate, type AiLoopPauseGate } from './aiLoopPause';
@@ -75,6 +77,7 @@ import {
   type AgentCliUsageWaitState,
 } from './agentCliFallback';
 import { createAgentCliUsageOrchestrator } from './agentCliOrchestrator';
+import { createAgentCliInFlightLedger, createAgentCliSpreadRegistry } from './agentCliSpread';
 import {
   forgetRejectedAgentCliModel,
   readRejectedAgentCliModels,
@@ -188,13 +191,20 @@ import {
   resolveAiLoopConcurrency,
   resolveAiLoopLicenceCap,
 } from './aiLoopConcurrency';
-import { CardCliRunRegistry } from './cardCliRuns';
 import {
-  describeAgentCliDiscovery,
-  discoverAgentCliVocabularies,
-  planAgentCliPopulate,
-  type AgentCliPopulateMode,
-} from './agentCliDiscovery';
+  closeOutRetriedMerge,
+  createAiLoopWorktreeRegistry,
+  createAiLoopWorktreeRouter,
+  describeStaleWorktrees,
+  discardStaleWorktrees,
+  formatStaleWorktreeWarning,
+  formatWorktreeCreatedEntry,
+  formatWorktreeDiscardedEntry,
+  mergeWorktreeWork,
+  type AiLoopWorktreeRouter,
+} from './aiLoopWorktrees';
+import { CardCliRunRegistry } from './cardCliRuns';
+import { discoverAgentCliVocabularies } from './agentCliDiscovery';
 import { BoardSidebarViewProvider } from './sidebarView';
 import { openProPortfolio } from './portfolioButton';
 import { createBoardStore, readBoardStateIfPresent } from './boardStore';
@@ -425,13 +435,13 @@ function readUsageOrchestratorBehindPaceOnly(): boolean {
 }
 
 /**
- * Workspace model lists per agent CLI. Validated in `agentCliModels`, so a
+ * The user's model lists per agent CLI. Validated in `agentCliModels`, so a
  * malformed setting degrades to "no default configured" instead of breaking a
  * dispatch, and every consumer sees the same already-checked value.
  */
 function readAgentCliModels(): AgentCliModelCatalog {
   return readAgentCliModelCatalog(
-    vscode.workspace.getConfiguration('mwnn-kanban').get<unknown>('agentCliModels', {}),
+    readUserAgentCliList(vscode.workspace.getConfiguration('mwnn-kanban'), 'agentCliModels'),
   );
 }
 
@@ -445,13 +455,13 @@ function readAgentCliStageModelRules(): AgentCliStageModels {
 }
 
 /**
- * Per-provider workspace default thinking levels. Validated in
+ * Per-provider user default thinking levels. Validated in
  * `agentCliModels` for the same reason the model settings are: a malformed
  * setting degrades to "no default configured" instead of breaking a dispatch.
  */
 function readAgentCliThinkingLevelDefaults(): AgentCliThinkingLevelDefaults {
   return readAgentCliThinkingLevels(
-    vscode.workspace.getConfiguration('mwnn-kanban').get<unknown>('agentCliThinkingLevels', {}),
+    readUserAgentCliList(vscode.workspace.getConfiguration('mwnn-kanban'), 'agentCliThinkingLevels'),
   );
 }
 
@@ -471,7 +481,7 @@ function readScopedStagePreferences(key: string): AgentCliStageModels {
 /**
  * Settings the definition stage's run-settings recommendation reads. The
  * candidates are the same validated lists the card UI suggests, so Jev and the
- * defining agent can only pick names the workspace already lists - minus any
+ * defining agent can only pick names the user already lists - minus any
  * model a CLI has refused for this account (`agentCliRejectedModels`).
  */
 function readDefinitionRunSettingsConfig(rejectedModels: readonly RejectedAgentCliModel[]): {
@@ -483,7 +493,7 @@ function readDefinitionRunSettingsConfig(rejectedModels: readonly RejectedAgentC
   return {
     candidates: {
       models: withoutRejectedAgentCliModels(agentCliModelSuggestions(readAgentCliModels()), rejectedModels),
-      thinkingLevels: readAgentCliThinkingLevelSuggestions(config.get<unknown>('agentCliThinkingLevels', {})),
+      thinkingLevels: readAgentCliThinkingLevelSuggestions(readUserAgentCliList(config, 'agentCliThinkingLevels')),
     },
     overwriteExisting: config.get<boolean>('defineOverwriteRunSettings', false),
     jevEnabled: config.get<boolean>('defineUseJev', true),
@@ -556,6 +566,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     return;
   }
 
+  // Not awaited: the notification may stay open for as long as the user likes.
+  void offerProjectAgentCliListMerge(context).catch((error: unknown) => {
+    console.error('MWNN Kanban: could not offer to merge the project agent CLI lists.', error);
+  });
+
   const boardFolder = readBoardFolder();
   const boardChangeEmitter = new vscode.EventEmitter<BoardChangeEvent>();
   context.subscriptions.push(boardChangeEmitter);
@@ -564,7 +579,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   // in the background so extension updates reach them without Import Plan.
   void tryRefreshInstalledSkills({
     loadSkills: () => loadBundledSkills(context.extensionUri),
-    workspaceFs,
+    workspaceFs: {
+      ...workspaceFs,
+      readFile: async (relativePath) =>
+        decodeExactUtf8(await vscode.workspace.fs.readFile(vscode.Uri.joinPath(workspaceRoot, relativePath))),
+    },
     userFolders: userSkillFolders(),
     userFs: userSkillFileIo,
   });
@@ -797,6 +816,72 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const launchGates = createAgentCliLaunchGateRegistry();
   // Pro may register a higher AI loop concurrency cap; absent Pro, Free applies.
   const aiLoopConcurrencyProviders = createAiLoopConcurrencyRegistry();
+  // Pro may isolate concurrent runs in git worktrees; absent Pro, they share one tree.
+  const aiLoopWorktreeProviders = createAiLoopWorktreeRegistry();
+  // Pro may spread concurrent orchestrated runs across CLIs; absent Pro, each takes the top-ranked CLI.
+  const aiLoopCliSpreadProviders = createAgentCliSpreadRegistry();
+  /**
+   * Merge a finished card's worktree branch and record the outcome on the
+   * card. Shared by the loop and the retry command; false leaves the card
+   * blocked with the branch and worktree kept.
+   */
+  const mergeCardWorktree = async (cardId: string, cardTitle: string): Promise<boolean> => {
+    const outcome = await mergeWorktreeWork(aiLoopWorktreeProviders.current(), {
+      workspaceRoot: workspaceRoot.fsPath,
+      cardId,
+      cardTitle,
+    });
+    try {
+      await store.appendActivity(cardId, outcome.entry);
+    } catch {
+      // The card was deleted meanwhile; the output channel still has the outcome.
+    }
+    cliOutputChannel.info(`${cardId}: ${outcome.entry}`);
+    if (!outcome.merged) {
+      showCliWarning(`"${cardTitle}" was not merged into the main branch; its Activity says why and how to retry.`);
+    }
+    BoardPanel.postStateIfOpen();
+    return outcome.merged;
+  };
+  /**
+   * Report worktrees no live run owns and offer to discard them. Not awaited by
+   * the loop, so an unattended run never waits on the notification; nothing is
+   * deleted without the modal confirmation.
+   */
+  const reportStaleWorktrees = async (router: AiLoopWorktreeRouter): Promise<void> => {
+    const provider = aiLoopWorktreeProviders.current();
+    if (!provider) {
+      return;
+    }
+    const found = await provider.findStale({ workspaceRoot: workspaceRoot.fsPath, activeCardIds: [] });
+    const stale = found.filter((entry) => !router.uses(entry.cardId));
+    const warning = formatStaleWorktreeWarning(stale);
+    if (warning === undefined) {
+      return;
+    }
+    cliOutputChannel.warn(`${warning}\n${describeStaleWorktrees(stale)}`);
+    if (await vscode.window.showWarningMessage(warning, 'Discard…', 'Keep') !== 'Discard…') {
+      return;
+    }
+    const confirmed = await vscode.window.showWarningMessage(
+      'Discard these AI loop worktrees and their branches?',
+      {
+        modal: true,
+        detail: `${describeStaleWorktrees(stale)}\n\nUncommitted and unmerged work in them is deleted permanently. Make sure no other window is running an AI loop on this project.`,
+      },
+      'Discard Worktrees',
+    );
+    if (confirmed !== 'Discard Worktrees') {
+      return;
+    }
+    const result = await discardStaleWorktrees(provider, workspaceRoot.fsPath, stale, (id) => router.uses(id));
+    if (result.problems.length > 0) {
+      showCliWarning(`Some AI loop worktrees need attention: ${result.problems.join('; ')}`);
+    }
+    if (result.discarded.length > 0) {
+      void vscode.window.showInformationMessage(`Discarded AI loop worktrees: ${result.discarded.join(', ')}.`);
+    }
+  };
   const runRecordingHandoff: typeof runAgentCliCardHandoff = async (handoff, options) => {
     const launchGate = launchGates.current();
     const result = await runAgentCliCardHandoff(handoff, {
@@ -1323,6 +1408,24 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       BoardPanel.postStateIfOpen();
     };
 
+    // Resolved below, before the first dispatch.
+    let runsConcurrently = false;
+    const worktreeRouter = createAiLoopWorktreeRouter({
+      provider: () => aiLoopWorktreeProviders.current(),
+      workspaceRoot: workspaceRoot.fsPath,
+      boardFolder,
+      isConcurrent: () => runsConcurrently,
+      onShared: showCliWarning,
+      onCreated: async (cardId, plan) => {
+        cliOutputChannel.info(`${cardId} runs in ${plan.agentCwd} on ${plan.branch}`);
+        await store.appendActivity(cardId, formatWorktreeCreatedEntry(plan, new Date()));
+      },
+    });
+
+    // Which CLI each card of this run is using, shared by every slot so the
+    // orchestrators can spread parallel runs and progress can name the CLI.
+    const cliRunLedger = createAgentCliInFlightLedger();
+
     let gateways: LoopGateways;
     if (selectedTarget.kind === 'chat') {
       const chatTarget = selectedTarget.target;
@@ -1386,7 +1489,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           runChatHandoff(
             'implementation',
             card,
-            (current) => buildCardHandoffPrompt(current, cardFilePath(current)),
+            (current) => buildCardHandoffPrompt(current, cardFilePath(current), true),
             formatHandoffEntry,
           ),
         requestDefinition: (card) => {
@@ -1395,7 +1498,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           return handOffDefinitionToChat(current, runSettings, () => runChatHandoff(
             'definition',
             current,
-            (latest) => buildCardDefinitionPrompt(latest, cardFilePath(latest), runSettings),
+            (latest) => buildCardDefinitionPrompt(latest, cardFilePath(latest), runSettings, { decideAssignee: true }),
             formatDefinitionHandoffEntry,
           ));
         },
@@ -1411,7 +1514,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           runChatHandoff(
             'verification',
             card,
-            (current) => buildCardVerificationPrompt(current, cardFilePath(current)),
+            (current) => buildCardVerificationPrompt(current, cardFilePath(current), true),
             formatVerificationHandoffEntry,
           ),
       };
@@ -1425,7 +1528,17 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       // one-handoff-at-a-time guard, and a serial run only ever creates one.
       const fallbackRunners = createSlotPool(() => createAgentCliFallbackRunner({
         initialTarget: cliTarget,
-        runHandoff: runRecordingHandoff,
+        // Routed per attempt, so a fallback CLI continues in the same worktree.
+        // Each attempt counts against its own CLI while it runs, so a credit
+        // fallback mid-run moves the card's in-flight count to the new CLI.
+        runHandoff: async (handoff, options) => {
+          cliRunLedger.assign(handoff.cardId, handoff.target.provider);
+          try {
+            return await runRecordingHandoff(await worktreeRouter.route(handoff), options);
+          } finally {
+            cliRunLedger.release(handoff.cardId);
+          }
+        },
         launchScope: (id) => ({ runId: launchRun.runId, cardRunId: `${launchRun.runId}:${id}` }),
         resolveTarget: resolveAllowedAgentCliTarget,
         // Only an orchestrated run probes usage; every other selection keeps
@@ -1440,6 +1553,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
                 cwd: workspaceRoot.fsPath,
                 signal: loop.abortController.signal,
                 resolveTarget: resolveAllowedAgentCliTarget,
+                inFlight: cliRunLedger,
+                spread: () => (isProLicenseActive() ? aiLoopCliSpreadProviders.current() : undefined),
               }),
               // Move Ready → Implement only after a CLI is chosen for this
               // stage, so a usage/pace wait keeps the card in Ready.
@@ -1600,11 +1715,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       gateways = {
         dispatchCard: (card) =>
           runCliHandoff('implementation', card, (current) =>
-            buildCardHandoffPrompt(current, cardFilePath(current))),
+            buildCardHandoffPrompt(current, cardFilePath(current), true)),
         requestDefinition: async (card) => {
           const runSettings = planDefinitionRunSettingsForCard();
           const result = await runCliHandoff('definition', findCardById(store.getState(), card.id) ?? card, (current) =>
-            buildCardDefinitionPrompt(current, cardFilePath(current), runSettings));
+            buildCardDefinitionPrompt(current, cardFilePath(current), runSettings, { decideAssignee: true }));
           await finishCliDefinition(card.id, runSettings, result.started);
           return result;
         },
@@ -1614,9 +1729,17 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             buildTriagePrompt(current, cardFilePath(current))),
         verifyCard: (card) =>
           runCliHandoff('verification', card, (current) =>
-            buildCardVerificationPrompt(current, cardFilePath(current))),
+            buildCardVerificationPrompt(current, cardFilePath(current), true)),
       };
     }
+
+    // A run that worked in its own worktree is merged before the card moves on.
+    gateways = {
+      ...gateways,
+      integrateCard: (card) => worktreeRouter.uses(card.id)
+        ? mergeCardWorktree(card.id, card.title)
+        : Promise.resolve(true),
+    };
 
     // Read once per run like the other loop settings. Chat handoffs share one
     // chat conversation, so only CLI runs fill more than one slot.
@@ -1631,6 +1754,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       }),
       ...(wipLimit === undefined ? {} : { wipLimit }),
     });
+    runsConcurrently = concurrency.effective > 1;
+    if (selectedTarget.kind === 'cli') {
+      void reportStaleWorktrees(worktreeRouter).catch((error: unknown) => {
+        cliOutputChannel.warn(`Could not check for stale AI loop worktrees: ${error instanceof Error ? error.message : String(error)}`);
+      });
+    }
     const concurrencyNote = formatAiLoopConcurrencyNote(concurrency);
     if (concurrencyNote) {
       cliOutputChannel.info(concurrencyNote);
@@ -1666,6 +1795,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
               ...(selectedTarget.kind === 'cli' && selectedTarget.orchestrated
                 ? { chooseCliBeforeImplement: true }
                 : {}),
+              describeSlot: (cardId) => {
+                const provider = cliRunLedger.providerFor(cardId);
+                return provider === undefined ? undefined : AGENT_CLI_LABELS[provider];
+              },
             },
           );
         },
@@ -1886,6 +2019,70 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.commands.registerCommand('mwnn-kanban.openBoard', () => {
       openBoard();
     }),
+    vscode.commands.registerCommand('mwnn-kanban.resolveAiLoopWorktree', async () => {
+      const provider = aiLoopWorktreeProviders.current();
+      if (!provider) {
+        void vscode.window.showInformationMessage('AI loop worktrees are a Pro feature, and no Pro worktree provider is active.');
+        return;
+      }
+      // A card whose agent is still running keeps its worktree untouched.
+      const worktrees = (await provider.findStale({ workspaceRoot: workspaceRoot.fsPath, activeCardIds: [] }))
+        .filter((entry) => inFlightCardHandoffs.holder(entry.cardId) === undefined);
+      if (worktrees.length === 0) {
+        void vscode.window.showInformationMessage('There are no AI loop worktrees waiting to be merged or discarded.');
+        return;
+      }
+      const picked = await vscode.window.showQuickPick(worktrees.map((entry) => ({
+        label: findCardById(store.getState(), entry.cardId)?.title ?? entry.cardId,
+        description: entry.branch ?? entry.cardId,
+        detail: entry.missing ? `${entry.path} (folder already gone)` : entry.path,
+        entry,
+      })), { title: 'AI loop worktree', placeHolder: 'Pick the card whose worktree to merge or discard' });
+      if (!picked) {
+        return;
+      }
+      const { cardId } = picked.entry;
+      const action = await vscode.window.showQuickPick([
+        { label: 'Retry Merge', detail: 'Commit what is left in the worktree and merge its branch into the current branch.' },
+        { label: 'Discard Worktree', detail: 'Delete the worktree and its branch, including unmerged work.' },
+      ], { title: picked.label });
+      if (action?.label === 'Retry Merge') {
+        if (await mergeCardWorktree(cardId, picked.label)) {
+          const closeOut = await closeOutRetriedMerge(store, cardId);
+          BoardPanel.postStateIfOpen();
+          void vscode.window.showInformationMessage(closeOut.closedOut
+            ? `Merged "${picked.label}" into the main branch. The card is in ${closeOut.columnTitle} and assigned to Human for verification.`
+            : `Merged "${picked.label}" into the main branch. Move the card on when you are ready.`);
+        }
+        return;
+      }
+      if (action?.label !== 'Discard Worktree') {
+        return;
+      }
+      const confirmed = await vscode.window.showWarningMessage(
+        `Discard the AI loop worktree for "${picked.label}"?`,
+        { modal: true, detail: `${describeStaleWorktrees([picked.entry])}
+
+Uncommitted and unmerged work in it is deleted permanently.` },
+        'Discard Worktree',
+      );
+      if (confirmed !== 'Discard Worktree') {
+        return;
+      }
+      const result = await discardStaleWorktrees(provider, workspaceRoot.fsPath, [picked.entry], (id) => inFlightCardHandoffs.holder(id) !== undefined);
+      if (result.discarded.length > 0) {
+        try {
+          await store.appendActivity(cardId, formatWorktreeDiscardedEntry(picked.entry.branch ?? cardId, new Date()));
+        } catch {
+          // No card file is left to record it on.
+        }
+        BoardPanel.postStateIfOpen();
+        void vscode.window.showInformationMessage(`Discarded the AI loop worktree for "${picked.label}".`);
+      }
+      if (result.problems.length > 0) {
+        showCliWarning(`The AI loop worktree needs attention: ${result.problems.join('; ')}`);
+      }
+    }),
     vscode.commands.registerCommand('mwnn-kanban.addColumn', async () => {
       const title = await vscode.window.showInputBox({ prompt: 'New column title' });
       const normalizedTitle = title?.trim();
@@ -2028,6 +2225,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         freeCap: FREE_AI_LOOP_CONCURRENCY_CAP,
         register: (provider) => new vscode.Disposable(aiLoopConcurrencyProviders.register(provider)),
       },
+      aiLoopWorktrees: {
+        version: 1,
+        register: (provider) => new vscode.Disposable(aiLoopWorktreeProviders.register(provider)),
+      },
+      aiLoopCliSpread: {
+        version: 1,
+        register: (provider) => new vscode.Disposable(aiLoopCliSpreadProviders.register(provider)),
+      },
       copilotUsage: createCopilotUsageCapability({
         getSession: async () => vscode.authentication.getSession(
           'github',
@@ -2097,9 +2302,17 @@ async function realPathIfPresent(filePath: string): Promise<string> {
   }
 }
 
+/**
+ * Decode a user-owned file that will be written back with only our block changed:
+ * keep a leading BOM, and reject text that is not UTF-8 instead of corrupting it.
+ */
+function decodeExactUtf8(bytes: Uint8Array): string {
+  return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+}
+
 async function readUserFileIfPresent(uri: vscode.Uri): Promise<string | undefined> {
   try {
-    return new TextDecoder().decode(await vscode.workspace.fs.readFile(uri));
+    return decodeExactUtf8(await vscode.workspace.fs.readFile(uri));
   } catch (error: unknown) {
     if (error instanceof vscode.FileSystemError && error.code === 'FileNotFound') {
       return undefined;
@@ -2872,100 +3085,39 @@ async function promptForLimit(
 }
 
 /**
- * Fill `agentCliModels` and `agentCliThinkingLevels` from what each installed
- * CLI reports (or the bundled lists), after the user has seen the result and
- * picked a scope and merge mode. Discovery, parsing, and merge rules live in
- * `agentCliDiscovery`; this only asks and writes. The configuration listener
- * re-pushes an open board's state after the write, so its pickers update.
+ * Fill the User `agentCliModels` and `agentCliThinkingLevels` lists from what
+ * each installed CLI reports (or the bundled lists). The configuration listener
+ * re-pushes an open board's state after the write, so its pickers update, and
+ * VS Code raises the same event in every other open window.
  */
 async function populateAgentCliModels(): Promise<void> {
-  const workspaceFolder = vscode.workspace.workspaceFolders?.[0];
-  const scopes: (vscode.QuickPickItem & { target: vscode.ConfigurationTarget })[] = [
-    ...(workspaceFolder
-      ? [{
-          label: 'Workspace',
-          description: 'Only this workspace',
-          target: vscode.ConfigurationTarget.Workspace,
-        }]
-      : []),
-    { label: 'User', description: 'Every workspace', target: vscode.ConfigurationTarget.Global },
-  ];
-  const scope = await vscode.window.showQuickPick(scopes, {
-    title: 'Populate Agent CLI Models and Thinking Levels',
-    placeHolder: 'Which settings should receive the discovered models and thinking levels?',
+  const cwd = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? process.cwd();
+  await populateUserAgentCliLists({
+    discover: () => vscode.window.withProgress(
+      {
+        location: vscode.ProgressLocation.Notification,
+        title: 'MWNN Kanban: asking each agent CLI for its models and thinking levels…',
+      },
+      () => discoverAgentCliVocabularies({ cwd, configuredPaths: readAgentCliPaths() }),
+    ),
+    configuration: () => vscode.workspace.getConfiguration('mwnn-kanban'),
+    confirm: (message, detail, ...actions) =>
+      vscode.window.showInformationMessage(message, { modal: true, detail }, ...actions),
+    info: (message) => void vscode.window.showInformationMessage(message),
+    error: (message) => void vscode.window.showErrorMessage(message),
   });
-  if (!scope) {
-    return;
-  }
+}
 
-  const cwd = workspaceFolder?.uri.fsPath ?? process.cwd();
-  const discoveries = await vscode.window.withProgress(
-    {
-      location: vscode.ProgressLocation.Notification,
-      title: 'MWNN Kanban: asking each agent CLI for its models and thinking levels…',
-    },
-    () => discoverAgentCliVocabularies({ cwd, configuredPaths: readAgentCliPaths() }),
-  );
-
-  const config = vscode.workspace.getConfiguration('mwnn-kanban');
-  const scopedValue = (key: string): unknown => {
-    const inspected = config.inspect<unknown>(key);
-    return scope.target === vscode.ConfigurationTarget.Workspace
-      ? inspected?.workspaceValue
-      : inspected?.globalValue;
-  };
-  const existingModels = scopedValue('agentCliModels');
-  const existingLevels = scopedValue('agentCliThinkingLevels');
-  const plans: Record<AgentCliPopulateMode, ReturnType<typeof planAgentCliPopulate>> = {
-    merge: planAgentCliPopulate(existingModels, existingLevels, discoveries, 'merge'),
-    replace: planAgentCliPopulate(existingModels, existingLevels, discoveries, 'replace'),
-  };
-
-  const detail = discoveries
-    .map((discovery) =>
-      describeAgentCliDiscovery(
-        discovery,
-        plans.merge.providers.find((plan) => plan.provider === discovery.provider),
-      ),
-    )
-    .join('\n\n');
-  const mergeLabel = 'Merge (keep my entries)';
-  const replaceLabel = 'Replace';
-  const choice = await vscode.window.showInformationMessage(
-    `Write the discovered models and thinking levels to ${scope.label.toLowerCase()} settings?`,
-    {
-      modal: true,
-      detail:
-        `${detail}\n\nMerge keeps each list you already have, including its first entry (the default a run uses), ` +
-        'and appends new names. Replace writes the discovered lists instead. For a CLI with nothing configured, ' +
-        'the first discovered entry becomes its default. The defaults shown above are for Merge.',
-    },
-    mergeLabel,
-    replaceLabel,
-  );
-  if (choice !== mergeLabel && choice !== replaceLabel) {
-    return;
-  }
-
-  const plan = plans[choice === mergeLabel ? 'merge' : 'replace'];
-  if (!plan.changed) {
-    void vscode.window.showInformationMessage(
-      'MWNN Kanban: agent CLI models and thinking levels are already up to date.',
-    );
-    return;
-  }
-  try {
-    await config.update('agentCliModels', plan.models, scope.target);
-    await config.update('agentCliThinkingLevels', plan.thinkingLevels, scope.target);
-  } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : String(error);
-    void vscode.window.showErrorMessage(`MWNN Kanban: could not write the settings: ${message}`);
-    return;
-  }
-  const fromCli = discoveries.filter(
-    (discovery) => discovery.models.source === 'cli' || discovery.thinkingLevels.source === 'cli',
-  ).length;
-  void vscode.window.showInformationMessage(
-    `MWNN Kanban: updated agent CLI models and thinking levels in ${scope.label.toLowerCase()} settings (${fromCli} of ${discoveries.length} CLIs listed their own).`,
-  );
+/** Offer to copy names from this project's old Workspace lists into the User lists. */
+function offerProjectAgentCliListMerge(context: vscode.ExtensionContext): Promise<void> {
+  return offerAgentCliListMerge({
+    configurations: () => (vscode.workspace.workspaceFolders ?? [])
+      .map((folder) => vscode.workspace.getConfiguration('mwnn-kanban', folder.uri)),
+    memento: context.workspaceState,
+    notify: (message, ...actions) => vscode.window.showInformationMessage(message, ...actions),
+    showAll: (message, detail, ...actions) =>
+      vscode.window.showInformationMessage(message, { modal: true, detail }, ...actions),
+    info: (message) => void vscode.window.showInformationMessage(message),
+    error: (message) => void vscode.window.showErrorMessage(message),
+  });
 }

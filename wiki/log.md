@@ -24,3 +24,7 @@ Pages touched: command-ui-surfaces.md, log.md
 ## [2026-12-11] create | Board & Card-File Contract
 Documented the canonical `.mwnn/` card-file contract, the tolerated `parseCard` variants (`columnId`, bare `assignee: AI`/`human`, case-insensitive headings and `## Activity Log`), and the Repair action (`repairCardText` / `repairUnreadableCards`) for unreadable card files.
 Pages touched: index.md, log.md, board-contract.md
+
+## [2026-12-26] update | Board & Card-File Contract
+Noted that an unrecognized assignee is removed while the AI loop waits for a definition run (card-my4ogqqu-2).
+Pages touched: board-contract.md, log.md

@@ -1,9 +1,8 @@
 /**
  * Recover from a model-not-found failure on Define with AI / Run with AI.
  *
- * Pure policy (no `vscode`): classify which failures are recoverable, which
- * settings scope a write may target, and how to patch one scope's
- * `agentCliModels` / `agentCliThinkingLevels` without touching the other.
+ * Pure policy (no `vscode`): classify which failures are recoverable and how to
+ * patch the User `agentCliModels` / `agentCliThinkingLevels` lists.
  * The QuickPick UI and the configuration writes live in the extension host.
  */
 import {
@@ -26,18 +25,14 @@ import {
   type AgentCliSettingsEdit,
 } from './agentCliSettingsEditor';
 
-/** VS Code settings scope the recovery UI may write. */
-export type AgentCliRecoveryScope = 'workspace' | 'user';
-
 /**
- * What the user confirmed in the recovery GUI. Applied as one atomic write to
- * the chosen scope, then used to re-dispatch the same define/run.
+ * What the user confirmed in the recovery GUI. Applied to the User
+ * lists, then used to re-dispatch the same define/run.
  */
 export interface AgentCliModelRecoverySelection {
   readonly model: string;
   /** Absent when the CLI does not accept a thinking level, or the user kept the CLI default. */
   readonly thinkingLevel?: string;
-  readonly scope: AgentCliRecoveryScope;
 }
 
 /** Context the recovery UI needs to present options for one failed CLI. */
@@ -51,7 +46,6 @@ export interface AgentCliModelRecoveryRequest {
   readonly modelSuggestions: readonly string[];
   readonly thinkingSuggestions: readonly string[];
   readonly thinkingSupported: boolean;
-  readonly workspaceAvailable: boolean;
 }
 
 /** Whether confirming recovery should also rewrite the card's preferred model. */
@@ -68,27 +62,6 @@ export function isRecoverableModelRejection(
   result: { readonly failure?: AgentCliHandoffFailure },
 ): boolean {
   return result.failure === 'model-rejected';
-}
-
-/** Scopes the GUI may offer. Workspace requires an open folder. */
-export function availableRecoveryScopes(
-  workspaceAvailable: boolean,
-): readonly AgentCliRecoveryScope[] {
-  return workspaceAvailable ? ['workspace', 'user'] : ['user'];
-}
-
-/**
- * Maps a recovery scope to the VS Code configuration target and the
- * `inspect()` field that holds that scope's own value. Writes always read and
- * update only that field so the other scope is never copied or overwritten.
- */
-export function recoveryScopeWriteTarget(scope: AgentCliRecoveryScope): {
-  readonly configurationTarget: 'Workspace' | 'Global';
-  readonly inspectField: 'workspaceValue' | 'globalValue';
-} {
-  return scope === 'workspace'
-    ? { configurationTarget: 'Workspace', inspectField: 'workspaceValue' }
-    : { configurationTarget: 'Global', inspectField: 'globalValue' };
 }
 
 /** Whether this CLI accepts a thinking-level argument on its command line. */
@@ -145,9 +118,8 @@ export interface AgentCliModelRecoveryWrites {
 }
 
 /**
- * Build the scoped settings patches for a confirmed recovery. Only the chosen
- * provider's keys change; every other provider key in the same scope is copied
- * through. Thinking is omitted when the user did not pick a level.
+ * Build the User settings patches for a confirmed recovery. Only the chosen
+ * provider's keys change; every other provider key is copied through. Thinking is omitted when the user did not pick a level.
  */
 export function buildModelRecoveryWrites(
   provider: AgentCliProviderId,
@@ -173,11 +145,6 @@ export function buildModelRecoveryWrites(
       selection.thinkingLevel,
     ),
   };
-}
-
-/** Human-readable scope label for QuickPick items and status messages. */
-export function recoveryScopeLabel(scope: AgentCliRecoveryScope): string {
-  return scope === 'workspace' ? 'Workspace' : 'User';
 }
 
 /** Title used by the recovery QuickPick chain. */

@@ -401,7 +401,7 @@ export function formatRunSettingsActivityEntry(
   if (recommendation.kind === 'fallback') {
     return [
       `### ${timestamp.toISOString()} - Run settings: Jev fallback`,
-      `${recommendation.reason}; no run settings were changed, so runs use the AI loop stage rule, then the workspace default, then the CLI's own default.`,
+      `${recommendation.reason}; no run settings were changed, so runs use the AI loop stage rule, then the user default, then the CLI's own default.`,
     ].join('\n');
   }
   const picks = describePicks(recommendation.recommendation);

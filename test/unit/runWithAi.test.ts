@@ -385,7 +385,7 @@ suite('Run with AI agent CLI dispatch', () => {
       '--model',
       'claude-sonnet-5',
     ]);
-    assert.match(board.card(cardId).activity ?? '', /Workspace default model: claude-sonnet-5\./);
+    assert.match(board.card(cardId).activity ?? '', /User default model: claude-sonnet-5\./);
     // The default is not written back into the card.
     assert.equal(board.card(cardId).preferredModels, undefined);
     assert.equal(harness.warnings.length, 0);
@@ -936,7 +936,7 @@ suite('Run with AI model-rejection recovery', () => {
         assert.equal(recoveryRequest.provider, 'codex');
         assert.equal(recoveryRequest.rejectedModel, 'broken-model');
         assert.ok(recoveryRequest.modelSuggestions.length > 0);
-        return { model: 'gpt-5.5', thinkingLevel: 'high', scope: 'workspace' };
+        return { model: 'gpt-5.5', thinkingLevel: 'high' };
       },
     });
 
@@ -971,7 +971,7 @@ suite('Run with AI model-rejection recovery', () => {
         })),
         recoverFromModelRejection: async () => {
           recoveryCalls += 1;
-          return { model: 'gpt-5.5', scope: 'user' };
+          return { model: 'gpt-5.5' };
         },
       });
 
@@ -1070,7 +1070,7 @@ suite('Run with AI restart handling', () => {
         recoveryOpened = true;
         recoverySignal = signal;
         await recoveryAnswer;
-        return { model: 'gpt-5.5', scope: 'workspace' };
+        return { model: 'gpt-5.5' };
       },
     });
     const deps: RunCardWithAgentCliDeps = {

@@ -1,6 +1,7 @@
 .vscode/**
 .github/**
 .claude/**
+.agents/**
 .coderabbit.yaml
 .chat/**
 .mwnn/**

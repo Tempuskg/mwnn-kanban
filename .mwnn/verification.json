@@ -1,5 +1,11 @@
 {
   "version": 1,
+  "defaultChecks": [
+    "compile-tests",
+    "compile",
+    "tests",
+    "lint"
+  ],
   "criteria": [
     {
       "text": "`.mwnn/verification.json` exists at the repository root and parses as a version-1 profile (`version`, `criteria`, optional `focusedTests`) per `docs/independent-verification.md`",

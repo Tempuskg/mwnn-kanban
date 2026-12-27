@@ -13,9 +13,11 @@
  *   2. A dispatch runs on the model named for the provider actually running:
  *      each CLI gets its own value as one model argument, with the prompt still
  *      on stdin; a provider the card says nothing about gets no model argument
- *      at all, and a card with no entries produces the original argv.
+ *      at all, and a card with no entries produces the original argv. Cursor
+ *      Agent CLI is the exception: it falls back to its Auto pool.
  *   3. A card written with the pre-scoping bare `preferredModel` scalar still
- *      dispatches on that model for every provider, and is migrated to the
+ *      dispatches on that model for every provider that accepts it (Cursor Agent
+ *      CLI runs a model outside its Auto pool as `auto`), and is migrated to the
  *      per-provider keys the next time the extension writes it.
  *
  * This is the scriptable half of the card's Development Host check; the visual
@@ -33,6 +35,7 @@ const {
 } = require('../dist-test/src/agentCliHandoff.js');
 const { buildCardHandoffPrompt } = require('../dist-test/src/aiCards.js');
 const { createBoardStore } = require('../dist-test/src/boardStore.js');
+const { fakeOutcomeEvidence } = require('../dist-test/test/helpers/fakeOutcomeEvidence.js');
 const { isWebviewToHostMessage } = require('../dist-test/src/types.js');
 
 const NEWLINE = String.fromCharCode(10);
@@ -42,13 +45,17 @@ const PER_PROVIDER = {
   copilot: 'gpt-5-copilot',
   codex: 'gpt-5-codex',
   'claude-code': MODEL,
-  cursor: 'cursor-fast',
+  // Each Cursor provider only accepts models from its own usage pool.
+  cursor: 'composer-2',
+  'cursor-other': 'gemini-3-pro',
 };
 const BASELINE_ARGS = {
   copilot: ['--allow-all-tools', '--no-ask-user', '--silent'],
   codex: ['exec', '--sandbox', 'workspace-write', '-'],
   'claude-code': ['-p', '--permission-mode', 'bypassPermissions', '--output-format', 'text'],
-  cursor: ['-p', '--force', '--output-format', 'text'],
+  // Cursor Agent CLI always names an Auto-pool model, even with none configured.
+  cursor: ['-p', '--force', '--output-format', 'stream-json', '--stream-partial-output', '--model', 'auto'],
+  'cursor-other': ['-p', '--force', '--output-format', 'stream-json', '--stream-partial-output'],
 };
 
 void main().catch((error) => {
@@ -178,7 +185,8 @@ async function main() {
     }
 
     // 5. A card hand-written with the pre-scoping bare scalar keeps working on
-    // every provider, and is migrated to the scoped keys on the next write.
+    // every provider that accepts the model, and is migrated to the scoped keys
+    // on the next write. Cursor Agent CLI refuses models outside its Auto pool.
     await writeLegacyScalar(cardFile, MODEL);
     await store.reload();
     for (const provider of AGENT_CLI_PROVIDER_IDS) {
@@ -186,8 +194,8 @@ async function main() {
       const flagIndex = invocation.args.indexOf('--model');
       assert.equal(
         invocation.args[flagIndex + 1],
-        MODEL,
-        `${provider} must still run on a legacy bare preferredModel.`,
+        provider === 'cursor' ? 'auto' : MODEL,
+        `${provider} did not resolve a legacy bare preferredModel as expected.`,
       );
     }
     // Any write migrates the file: the bare key is gone, the scoped keys are in.
@@ -246,6 +254,8 @@ async function dispatch(store, cardId, provider) {
       // Cursor's Windows prompt-file launch would otherwise change the argv
       // under test; the pointer path has its own coverage in the unit tests.
       platform: 'linux',
+      // A DONE status would otherwise launch this repository's real checks.
+      outcomeEvidenceFactory: fakeOutcomeEvidence,
       runProcess: async (invocation) => {
         captured = invocation;
         await store.appendActivity(cardId, 'STATUS: DONE');

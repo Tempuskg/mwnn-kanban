@@ -31,9 +31,9 @@ export type AgentCliSettingsPanelMessage =
     }
   /** User-scope only, so it carries no panel scope. */
   | { readonly type: 'noExtraChargesEdit'; readonly acknowledged: boolean }
+  /** The model and thinking-level lists are per user, so this carries no panel scope. */
   | {
       readonly type: 'settingsListEdit';
-      readonly scope: AgentCliSettingsScope;
       readonly provider: AgentCliProviderId;
       readonly list: AgentCliPanelList;
       readonly action: 'add' | 'remove' | 'makeDefault' | 'clear';
@@ -52,10 +52,9 @@ export type AgentCliSettingsPanelMessage =
 export interface AgentCliSettingsPanelProvider {
   readonly id: AgentCliProviderId;
   readonly label: string;
+  /** The User lists, whichever scope the panel has selected. */
   readonly models: readonly string[];
   readonly thinkingLevels: readonly string[];
-  readonly inheritedModels: readonly string[];
-  readonly inheritedThinkingLevels: readonly string[];
   readonly suggestedModels: readonly string[];
   readonly suggestedThinkingLevels: readonly string[];
   readonly thinkingApplied: boolean;
@@ -95,6 +94,10 @@ export interface AgentCliSettingsPanelState {
   readonly error: string | null;
 }
 
+function isPanelListName(message: Record<string, unknown>): boolean {
+  return (message['list'] === 'models' || message['list'] === 'thinkingLevels') && typeof message['name'] === 'string';
+}
+
 /** Treat incoming webview data as untrusted, including the scope and operation. */
 export function isAgentCliSettingsPanelMessage(value: unknown): value is AgentCliSettingsPanelMessage {
   if (typeof value !== 'object' || value === null) {
@@ -107,6 +110,11 @@ export function isAgentCliSettingsPanelMessage(value: unknown): value is AgentCl
   if (message['type'] === 'noExtraChargesEdit') {
     return typeof message['acknowledged'] === 'boolean';
   }
+  if (message['type'] === 'settingsListEdit') {
+    return isPanelListName(message) && isAgentCliProviderId(message['provider']) &&
+      typeof message['action'] === 'string' &&
+      ['add', 'remove', 'makeDefault', 'clear'].includes(message['action']);
+  }
   if (message['scope'] !== 'workspace' && message['scope'] !== 'user') {
     return false;
   }
@@ -116,16 +124,8 @@ export function isAgentCliSettingsPanelMessage(value: unknown): value is AgentCl
   if (message['type'] === 'cliAccessEdit') {
     return isAgentCliExecutableProviderId(message['provider']) && typeof message['allowed'] === 'boolean';
   }
-  if ((message['list'] !== 'models' && message['list'] !== 'thinkingLevels') || typeof message['name'] !== 'string') {
-    return false;
-  }
-  if (message['type'] === 'settingsListEdit') {
-    return isAgentCliProviderId(message['provider']) &&
-      typeof message['action'] === 'string' &&
-      ['add', 'remove', 'makeDefault', 'clear'].includes(message['action']);
-  }
   if (message['type'] === 'settingsStageEdit') {
-    return isAgentCliHandoffKind(message['stage']) && isAgentCliStageProviderId(message['provider']) &&
+    return isPanelListName(message) && isAgentCliHandoffKind(message['stage']) && isAgentCliStageProviderId(message['provider']) &&
       (message['action'] === 'set' || message['action'] === 'remove');
   }
   return false;
@@ -285,7 +285,7 @@ export type WebviewToHostMessage =
  * Model names to *suggest* for each agent CLI, sent to the webview with the
  * board so the card UI's model combo box can offer a list.
  *
- * Structurally the workspace model catalog (`AgentCliModelCatalog`), declared
+ * Structurally the user model catalog (`AgentCliModelCatalog`), declared
  * here because it crosses the extension-host ⇄ webview boundary and every
  * message shape is declared in this module. Suggestions are presentation only:
  * the card's model stays free-form and pass-through, so a name absent from a

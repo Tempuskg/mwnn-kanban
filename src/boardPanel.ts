@@ -16,6 +16,7 @@ import {
   readAgentCliModelCatalog,
   readAgentCliThinkingLevelSuggestions,
 } from './agentCliModels';
+import { readUserAgentCliList } from './agentCliUserLists';
 import { runBoardAction } from './boardActionFailure';
 import { canMoveCardToColumn, describeBlockedMove } from './utils';
 import {
@@ -256,10 +257,10 @@ export class BoardPanel {
     // every push, which is what lets an edit to `agentCliModels` reach an
     // already-open board (see the configuration listener in src/extension.ts).
     const modelSuggestions = agentCliModelSuggestions(
-      readAgentCliModelCatalog(config.get<unknown>('agentCliModels', {})),
+      readAgentCliModelCatalog(readUserAgentCliList(config, 'agentCliModels')),
     );
     const thinkingLevelSuggestions = readAgentCliThinkingLevelSuggestions(
-      config.get<unknown>('agentCliThinkingLevels', {}),
+      readUserAgentCliList(config, 'agentCliThinkingLevels'),
     );
     const message: HostToWebviewMessage = {
       type: 'state',

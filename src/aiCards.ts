@@ -1,6 +1,8 @@
 import { AGENT_CLI_PROVIDER_IDS } from './agentCliProviders';
 import { recommendableProviders, type DefinitionRunSettings } from './cardRunSettings';
 import { isCardDefined } from './cardDefinition';
+import { followUpPrompt } from './cardFollowUps';
+import { TRIAGE_DECISION_ENTRY_SHAPE, TRIAGE_DECISION_RULES } from './cardTriage';
 import { isInterviewCard, type BoardState } from './types';
 import { cardPreferredModelFor, cardThinkingLevelFor } from './utils';
 
@@ -53,16 +55,24 @@ export function buildCardPrompt(card: BoardCard): string {
   ].join('\n');
 }
 
-export function buildCardHandoffPrompt(card: BoardCard, cardFilePath: string): string {
+/** The summary limit is a request to the agent; a longer summary is still kept in full. */
+function summaryLimitExemptions(captureFollowUps: boolean): string {
+  return captureFollowUps
+    ? 'Terminal markers, blocker reasons and `FOLLOW-UP:` lines do not count toward that limit.'
+    : 'Terminal markers and blocker reasons do not count toward that limit.';
+}
+
+export function buildCardHandoffPrompt(card: BoardCard, cardFilePath: string, captureFollowUps = false): string {
   return [
     'You are an AI coding agent picking up a Methodology With No Name (MWNN) Kanban card.',
     'Do the actual work this card describes in the current workspace — write code, create files, run commands as needed. Do not just describe the work.',
     '',
     `This card is stored as a markdown file at: ${cardFilePath}`,
     'Keep the card\'s "## Acceptance criteria" checklist current while you work: change each verified `- [ ]` item to `- [x]`, and leave any unmet item unchecked.',
-    'When you finish, update that file: append a short summary of what you did under its "Activity" section. Also append the exact terminal marker `STATUS: DONE` or `STATUS: BLOCKED: <reason>` on its own line in that Activity entry; the AI loop cannot read your chat response after this hand-off, so a DONE reported only in chat is never accepted.',
+    'When you finish, update that file: append a summary of at most six short lines under its "Activity" section, covering what changed, how it was checked, and what is left. ' + summaryLimitExemptions(captureFollowUps) + ' Also append the exact terminal marker `STATUS: DONE` or `STATUS: BLOCKED: <reason>` on its own line in that Activity entry; the AI loop cannot read your chat response after this hand-off, so a DONE reported only in chat is never accepted.',
     'If you cannot write to the card file at all (for example, workspace commands hang or return no output), make `STATUS: BLOCKED: <reason>` the last line of your final reply instead; the loop records that blocker on the card for you.',
     'Do not change the card\'s `column` frontmatter. Leave the card where the loop placed it; the loop advances or parks it from the terminal status.',
+    ...(captureFollowUps ? followUpPrompt('STATUS: DONE') : []),
     'End your work by reporting the card status on its own line, exactly one of:',
     '  STATUS: DONE — every acceptance criterion is met and checked.',
     '  STATUS: BLOCKED: <reason> — you cannot proceed and need a human; leave unmet criteria unchecked and leave the card in its current column.',
@@ -106,7 +116,7 @@ export function withPreferredModelNote(prompt: string, preferredModel: string | 
   ].join('\n');
 }
 
-export function buildCardVerificationPrompt(card: BoardCard, cardFilePath: string): string {
+export function buildCardVerificationPrompt(card: BoardCard, cardFilePath: string, captureFollowUps = false): string {
   return [
     'You are an AI coding agent verifying a finished Methodology With No Name (MWNN) Kanban card.',
     'Verify every acceptance criterion against the actual current workspace state: read the relevant files and run the build and tests needed to confirm the work.',
@@ -114,7 +124,8 @@ export function buildCardVerificationPrompt(card: BoardCard, cardFilePath: strin
     '',
     `This card is stored as a markdown file at: ${cardFilePath}`,
     'Keep the card\'s "## Acceptance criteria" checklist honest: uncheck any acceptance criterion that is not actually met by changing its `- [x]` to `- [ ]`. Leave criteria checked only when the workspace evidence verifies them.',
-    'Append a concise summary of the evidence and findings under the card\'s "## Activity" section.',
+    'Append a summary of at most six short lines under the card\'s "## Activity" section, covering what was found, how it was checked, and what is left. ' + summaryLimitExemptions(captureFollowUps),
+    ...(captureFollowUps ? followUpPrompt('VERIFY: PASS') : []),
     'End the Activity entry with exactly one terminal marker on its own line. Copy the applicable line exactly, without adding an explanation on the same line:',
     'VERIFY: PASS',
     'VERIFY: FAIL: <reason>',
@@ -140,6 +151,8 @@ export function buildCardDefinitionPrompt(
   runSettings: DefinitionRunSettings = DEFAULT_DEFINITION_RUN_SETTINGS,
   options: CardDefinitionPromptOptions = {},
 ): string {
+  // Only a card nobody owns yet is triaged; an existing assignee is never touched.
+  const decideAssignee = options.decideAssignee === true && card.assignee === undefined;
   return [
     'You are an AI assistant defining a Methodology With No Name (MWNN) Kanban card so it is ready to start.',
     'Write a clear Description and a concrete, testable Acceptance criteria checklist for this card based on its title and any existing context. Do not implement the work — only define it.',
@@ -149,14 +162,18 @@ export function buildCardDefinitionPrompt(
     'Edit that file in place:',
     '  - Fill in the "## Description" section with a concise explanation of the slice of work.',
     '  - Fill in the "## Acceptance criteria" section with a markdown checklist (- [ ] ...) of specific, verifiable conditions.',
+    ...(decideAssignee ? ['  - Set the missing `assignee` as described under "Decide who does this card" below.'] : []),
     ...(runSettings.mode.kind === 'jev-after-definition'
-      ? ['  - Do not change the frontmatter (including any `preferredModel.*` / `thinkingLevel.*` run-settings keys), the title, or existing Activity entries.']
+      ? [decideAssignee
+        ? '  - Do not change any other frontmatter (including any `preferredModel.*` / `thinkingLevel.*` run-settings keys), the title, or existing Activity entries.'
+        : '  - Do not change the frontmatter (including any `preferredModel.*` / `thinkingLevel.*` run-settings keys), the title, or existing Activity entries.']
       : [
-        '  - Set the run settings described under "Run settings" below. The only frontmatter keys you may add or change are `preferredModel.<provider>` and `thinkingLevel.<provider>`.',
+        `  - Set the run settings described under "Run settings" below. The only ${decideAssignee ? 'other ' : ''}frontmatter keys you may add or change are \`preferredModel.<provider>\` and \`thinkingLevel.<provider>\`.`,
         '  - Do not change any other frontmatter, the title, or existing Activity entries.',
       ]),
     '',
-    ...buildSplitSection(card, cardFilePath, runSettings),
+    ...(decideAssignee ? [...buildAssigneeDecisionSection(), ''] : []),
+    ...buildSplitSection(card, cardFilePath, runSettings, decideAssignee),
     '',
     ...buildRunSettingsSection(card, runSettings),
     '',
@@ -178,6 +195,28 @@ export interface CardDefinitionPromptOptions {
    * to answer.
    */
   interactive?: boolean;
+  /**
+   * Set by the AI loop only: when the card has no assignee, the agent also
+   * decides whether AI or a person should do it, which saves the loop a
+   * separate triage run. "Fill with AI" never sets this, so it leaves the
+   * assignee alone.
+   */
+  decideAssignee?: boolean;
+}
+
+/** The triage part of the AI loop's definition prompt. */
+function buildAssigneeDecisionSection(): string[] {
+  return [
+    '## Decide who does this card',
+    'This card has no assignee. Judge it as you are defining it:',
+    ...TRIAGE_DECISION_RULES,
+    'Record the decision in the card file:',
+    '  - Read the file again immediately before you save. If its frontmatter now has an `assignee` line, a person set it while you were working: leave that line exactly as it is and do not add a triage entry.',
+    '  - Otherwise add exactly `assignee: { kind: ai }` if an AI agent can do it, or `assignee: { kind: human }` if it needs a person.',
+    '  - Append one short entry to the "## Activity" section explaining WHY you decided AI or Human, in this shape:',
+    ...TRIAGE_DECISION_ENTRY_SHAPE,
+    '  - Save the assignee and that entry (and any split cards) before, or in the same edit as, the Description and Acceptance criteria. The definition counts as finished as soon as both sections are filled in.',
+  ];
 }
 
 /** The planning-mode part of the interactive definition prompt. */
@@ -204,7 +243,12 @@ function buildClarifyingQuestionsSection(): string[] {
  * detection only checks the original card, and the board folder watcher picks
  * up the new files, so neither needs to know a split happened.
  */
-function buildSplitSection(card: BoardCard, cardFilePath: string, runSettings: DefinitionRunSettings): string[] {
+function buildSplitSection(
+  card: BoardCard,
+  cardFilePath: string,
+  runSettings: DefinitionRunSettings,
+  decideAssignee: boolean,
+): string[] {
   const separator = Math.max(cardFilePath.lastIndexOf('/'), cardFilePath.lastIndexOf('\\'));
   const cardsDir = separator >= 0 ? cardFilePath.slice(0, separator) : '.';
   const runSettingsRule = runSettings.mode.kind === 'jev-after-definition'
@@ -216,17 +260,19 @@ function buildSplitSection(card: BoardCard, cardFilePath: string, runSettings: D
     'First judge whether this card is one coherent slice or covers several independently deliverable slices. Split it only when the parts are genuinely independent deliverables — each could ship, be reviewed, and be verified on its own. Do not split sequential steps of one change (e.g. "add the type, then use it, then test it"), and do not split for the sake of it. When in doubt, keep one card.',
     'If the card is a single coherent slice, define it in place as described above and create no new cards.',
     'If it warrants splitting:',
-    '  - Keep the first (most foundational) slice on this card: narrow its Description and Acceptance criteria to cover only that slice. Leave its id, title, column, position, every other frontmatter key, and its existing Activity entries unchanged.',
+    `  - Keep the first (most foundational) slice on this card: narrow its Description and Acceptance criteria to cover only that slice. Leave its id, title, column, position, every other frontmatter key${decideAssignee ? ' (except the missing `assignee`, decided above for that slice)' : ''}, and its existing Activity entries unchanged.`,
     `  - Write each further slice as a new card file in ${cardsDir}/<id>.md, following the MWNN Card Authoring contract:`,
     `    - id: \`card-<base36 epoch ms>-<n>\`, unique across every existing file in ${cardsDir}; the filename base name must equal the id.`,
     '    - column: exactly the same column id as this card\'s `column` frontmatter.',
     '    - position: read this card\'s `position` and the next-higher position among the other cards in the same column, then give the new cards ascending values strictly between the two, in slice order (step ~1000 after this card when it is the last in its column). Never renumber or edit existing cards; if no integer gap remains, use decimal values strictly between them.',
     '    - title: a concise imperative (JSON-quote it if it contains : { } [ ] " # or edge whitespace).',
-    '    - assignee: copy this card\'s `assignee` line when it has one; otherwise omit it.',
+    decideAssignee
+      ? '    - assignee: decide it for each new card\'s own slice by the rules under "Decide who does this card". Only when a person set this card\'s `assignee` while you were working, copy that line instead.'
+      : '    - assignee: copy this card\'s `assignee` line when it has one; otherwise omit it.',
     '    - createdAt and updatedAt: the current Unix epoch milliseconds.',
     '    - scheduledFor: optional local wall time, JSON-quoted as "YYYY-MM-DDTHH:mm" without a timezone or UTC conversion. Copy this card\'s schedule to each split card when present; date-only YYYY-MM-DD normalizes to local midnight T00:00. Omit when absent. Invalid values are ignored. Until that time the card cannot advance past Ready, does not count toward Ready reverse-WIP, and the AI Loop skips it; at or after it, unfinished dependencies still block.',
     runSettingsRule,
-    '    - Body: the three sections `## Description` (non-empty), `## Acceptance criteria` (a non-empty - [ ] checklist), and `## Activity` (left empty).',
+    `    - Body: the three sections \`## Description\` (non-empty), \`## Acceptance criteria\` (a non-empty - [ ] checklist), and \`## Activity\` (${decideAssignee ? "only that card's own `Triage decision` entry, or empty when you copied the assignee" : 'left empty'}).`,
     '  - dependsOn: add `dependsOn: [card-<id>, …]` to a new card only when it genuinely cannot start until another slice is done, and list only this card\'s id or ids of new cards written earlier in this split. Never make a card depend on itself or form a cycle, and do not add or change `dependsOn` on this card. Omit the line when there is no real prerequisite.',
     '  - Append a dated entry to this card\'s "## Activity" section, e.g. `### <ISO timestamp> - Split into multiple cards`, listing the ids of every card split from it.',
   ];
@@ -274,7 +320,7 @@ function buildRunSettingsSection(card: BoardCard, runSettings: DefinitionRunSett
     '  - Pick only names from the candidate lists below, spelled exactly as listed. Never invent a model or level name.',
     '  - Write per-provider keys only. Never write the legacy bare `preferredModel` key, and never write a key with an empty value — omit the key instead.',
     '  - JSON-quote a value that is empty, starts or ends with whitespace, or contains any of : { } [ ] " # (for example `preferredModel.codex: "openai/gpt-5: preview"`). Never quote the key.',
-    '  - A provider with no candidate list here has no known-valid names: leave its keys unset. Its runs then use the AI loop stage rule, then the workspace default, then that CLI\'s own default.',
+    '  - A provider with no candidate list here has no known-valid names: leave its keys unset. Its runs then use the AI loop stage rule, then the user default, then that CLI\'s own default.',
     '  - Cursor Agent CLI ignores thinking levels: a `thinkingLevel.cursor` value may be recorded but is reported as not applied, which is not an error.',
   ];
   lines.push(

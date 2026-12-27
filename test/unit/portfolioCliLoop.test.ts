@@ -79,6 +79,25 @@ test('full public lifecycle runs only the selected card, in the unopened root an
   session.finish(); assert.equal(h.counts().released, 1);
 });
 
+for (const kind of ['ai', 'human'] as const) {
+  test(`a definition run that also assigns the card to ${kind} needs no triage run`, async () => {
+    const h = harness();
+    const data = memory(titleOnlyBoard()); h.boards.set('/repos/A', data);
+    h.hook(async (handoff) => {
+      if (handoff.kind !== 'definition') { return undefined; }
+      data.mutate(s => setAssignee(appendActivity(s, 'same', '### now - Triage decision\nBecause.'), 'same', { kind }));
+      return undefined;
+    });
+    const session = await start(h);
+    const result = await session.runCard(project('A'), 'same', () => undefined);
+    assert.equal(result.outcome, 'human');
+    assert.deepEqual(h.calls.map(c => c.stage), kind === 'ai' ? ['definition', 'implementation'] : ['definition']);
+    assert.match(h.calls[0]!.prompt, /## Decide who does this card/);
+    assert.equal(data.state().columns[kind === 'ai' ? 3 : 1]!.cards.length, 1);
+    session.finish();
+  });
+}
+
 test('human verification handback is actionable and duplicate card ids have independent evidence', async () => {
   const h = harness(); const session = await start(h);
   for (const id of ['A', 'B']) { const result = await session.runCard(project(id), 'same', () => undefined); assert.equal(result.outcome, 'human'); }
@@ -332,3 +351,17 @@ test('durable worker leases block a second portfolio session from mutating the s
 
 const runAgentCliCardHandoff: typeof rawRunAgentCliCardHandoff = (handoff, options = {}) =>
   rawRunAgentCliCardHandoff(handoff, { outcomeEvidenceFactory: fakeOutcomeEvidence, ...options });
+
+test('cards the Pro dispatcher withholds are never selected and count as blocked remaining work', async () => {
+  const h = harness();
+  const twoCards = board({}, 'ready'); twoCards.columns[1]!.cards.push({ id: 'other', title: 'Other', createdAt: 2, assignee: { kind: 'ai' }, description: 'Defined.' });
+  h.boards.set('/repos/A', memory(twoCards));
+  const session = await start(h);
+  const pick = await session.selectCard({ ...project('A'), excludeCardIds: ['same'] });
+  assert.equal(pick.kind, 'card'); if (pick.kind === 'card') { assert.equal(pick.card.cardId, 'other'); }
+  const none = await session.selectCard({ ...project('A'), excludeCardIds: ['same', 'other'] });
+  assert.equal(none.kind, 'empty'); if (none.kind === 'empty') { assert.equal(none.blocked, true); }
+  const plain = await session.selectCard(project('A'));
+  assert.equal(plain.kind, 'card'); if (plain.kind === 'card') { assert.equal(plain.card.cardId, 'same'); }
+  session.finish();
+});

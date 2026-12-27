@@ -227,8 +227,9 @@ suite('choose CLI before Implement', () => {
         await autoStartAiCardFromReady(store, cardId, new Date(START));
       },
       resolveTarget: resolverFor(['claude-code']),
-      runHandoff: async () => {
+      runHandoff: async (_handoff, options) => {
         order.push('handoff');
+        assert.ok(options?.orchestratorChoice?.reason, 'the choice reaches the hand-off that records it');
         assert.equal(columnRoleOf(state, board.cardId), 'in-progress');
         return { completed: true, cancelled: false, activityBaseline: 0 };
       },
@@ -243,7 +244,6 @@ suite('choose CLI before Implement', () => {
     assert.equal(outcome.kind, 'ran');
     assert.deepEqual(order, ['admit', 'handoff']);
     assert.equal(columnRoleOf(state, board.cardId), 'in-progress');
-    assert.match(state.columns[2]!.cards[0]!.activity ?? '', /Usage Orchestrator chose/i);
   });
 
   test('declined wait leaves the card in Ready and pauses without admitting', async () => {

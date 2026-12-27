@@ -9,6 +9,7 @@ import {
   planSkillInstallation,
   planUserSkillInstallation,
   referencePathsForEnv,
+  renderAgentsSection,
   renderClaudeSkill,
   renderCopilotInstruction,
   renderCopilotSkill,
@@ -126,22 +127,22 @@ suite('install planning', () => {
     assert.equal(skillFilePath('copilot', 'x'), '.github/instructions/x.instructions.md');
     assert.equal(skillFilePath('claude-code', 'x'), '.claude/skills/x/SKILL.md');
     assert.equal(skillFilePath('cursor', 'x'), '.cursor/rules/x.mdc');
-    assert.equal(skillFilePath('codex', 'x'), 'AGENTS.md');
+    assert.equal(skillFilePath('codex', 'x'), '.agents/skills/x/SKILL.md');
   });
 
-  test('referencePathsForEnv lists per-skill files, or AGENTS.md for Codex', () => {
+  test('referencePathsForEnv lists per-skill files, including for Codex', () => {
     assert.deepEqual(referencePathsForEnv('copilot', ['a', 'b']), [
       '.github/instructions/a.instructions.md',
       '.github/instructions/b.instructions.md',
     ]);
-    assert.deepEqual(referencePathsForEnv('codex', ['a', 'b']), ['AGENTS.md']);
+    assert.deepEqual(referencePathsForEnv('codex', ['a', 'b']), ['.agents/skills/a/SKILL.md', '.agents/skills/b/SKILL.md']);
   });
 
   test('plans dedicated files per tool and a single AGENTS.md managed block', () => {
     const plan = planSkillInstallation(skills, ['copilot', 'claude-code', 'cursor', 'codex', 'copilot'], '# Existing\n');
     const paths = plan.writes.map((write) => write.path);
 
-    // Two skills each for the dedicated tools, one shared AGENTS.md for Codex, no duplicate copilot pass.
+    // Two skills per tool, then the Codex pointer after its skill files, no duplicate copilot pass.
     assert.deepEqual(paths, [
       '.github/instructions/mwnn-plan-import.instructions.md',
       '.github/instructions/mwnn-card-authoring.instructions.md',
@@ -149,6 +150,8 @@ suite('install planning', () => {
       '.claude/skills/mwnn-card-authoring/SKILL.md',
       '.cursor/rules/mwnn-plan-import.mdc',
       '.cursor/rules/mwnn-card-authoring.mdc',
+      '.agents/skills/mwnn-plan-import/SKILL.md',
+      '.agents/skills/mwnn-card-authoring/SKILL.md',
       'AGENTS.md',
     ]);
 
@@ -156,10 +159,14 @@ suite('install planning', () => {
     assert.ok(agents);
     assert.match(agents.content, /# Existing/);
     assert.match(agents.content, /## MWNN Kanban skills/);
-    assert.match(agents.content, /### MWNN Plan Import/);
-    assert.match(agents.content, /### MWNN Card Authoring/);
+    assert.match(agents.content, /`\.agents\/skills\/mwnn-plan-import\/SKILL\.md`/);
+    assert.match(agents.content, /`\.agents\/skills\/mwnn-card-authoring\/SKILL\.md`/);
+    assert.doesNotMatch(agents.content, /Card body\./);
 
-    assert.deepEqual(plan.referencePathsByEnv.codex, ['AGENTS.md']);
+    assert.deepEqual(plan.referencePathsByEnv.codex, [
+      '.agents/skills/mwnn-plan-import/SKILL.md',
+      '.agents/skills/mwnn-card-authoring/SKILL.md',
+    ]);
     assert.deepEqual(plan.referencePathsByEnv['claude-code'], [
       '.claude/skills/mwnn-plan-import/SKILL.md',
       '.claude/skills/mwnn-card-authoring/SKILL.md',
@@ -183,7 +190,8 @@ suite('user-level install planning', () => {
     assert.equal(userCodexAgentsPath(posix), '/home/ada/.codex/AGENTS.md');
     assert.equal(userCodexAgentsPath({ home: '/home/ada', codexHome: '/opt/codex/' }), '/opt/codex/AGENTS.md');
     assert.equal(userCodexAgentsPath({ home: '/home/ada', codexHome: '  ' }), '/home/ada/.codex/AGENTS.md');
-    assert.equal(userSkillFilePath('codex', 'x', windows), 'C:\\Users\\ada\\.codex\\AGENTS.md');
+    assert.equal(userSkillFilePath('codex', 'x', windows), 'C:\\Users\\ada\\.agents\\skills\\x\\SKILL.md');
+    assert.equal(userSkillFilePath('codex', 'x', { home: '/home/ada', codexHome: '/opt/codex' }), '/home/ada/.agents/skills/x/SKILL.md');
   });
 
   test('plans Claude and Copilot SKILL.md files plus the Codex block, and skips Cursor', () => {
@@ -195,12 +203,17 @@ suite('user-level install planning', () => {
         '/home/ada/.claude/skills/mwnn-card-authoring/SKILL.md',
         '/home/ada/.copilot/skills/mwnn-plan-import/SKILL.md',
         '/home/ada/.copilot/skills/mwnn-card-authoring/SKILL.md',
+        '/home/ada/.agents/skills/mwnn-plan-import/SKILL.md',
+        '/home/ada/.agents/skills/mwnn-card-authoring/SKILL.md',
         '/home/ada/.codex/AGENTS.md',
       ],
     );
     assert.deepEqual(plan.skippedEnvs, ['cursor']);
     assert.deepEqual(plan.referencePathsByEnv.cursor, []);
-    assert.deepEqual(plan.referencePathsByEnv.codex, ['/home/ada/.codex/AGENTS.md']);
+    assert.deepEqual(plan.referencePathsByEnv.codex, [
+      '/home/ada/.agents/skills/mwnn-plan-import/SKILL.md',
+      '/home/ada/.agents/skills/mwnn-card-authoring/SKILL.md',
+    ]);
     assert.deepEqual(plan.referencePathsByEnv['claude-code'], [
       '/home/ada/.claude/skills/mwnn-plan-import/SKILL.md',
       '/home/ada/.claude/skills/mwnn-card-authoring/SKILL.md',
@@ -234,10 +247,10 @@ suite('user-level install planning', () => {
   test('upserts the Codex block preserving outside content byte for byte, idempotently', () => {
     const existing = '# Mine\r\n\r\nKeep   me.  \r\n';
     const plan = planUserSkillInstallation(skills, ['codex'], posix, existing);
-    const first = plan.writes[0]?.content ?? '';
+    const first = plan.writes.at(-1)?.content ?? '';
     assert.ok(first.startsWith(existing));
     assert.match(first, /<!-- mwnn-kanban:skills:start -->\r\n## MWNN Kanban skills\r\n/);
-    const second = planUserSkillInstallation(skills, ['codex'], posix, first).writes[0]?.content;
+    const second = planUserSkillInstallation(skills, ['codex'], posix, first).writes.at(-1)?.content;
     assert.equal(second, first);
   });
 
@@ -299,6 +312,32 @@ suite('skillsInstallLocation setting resolution', () => {
     assert.equal(DEFAULT_SKILLS_INSTALL_LOCATION, setting.default);
     assert.equal(resolveSkillsInstallLocation(undefined), setting.default);
   });
+});
+
+suite('AGENTS.md pointer block', () => {
+  const skills = ['mwnn-plan-import', 'mwnn-card-authoring'].map((slug) =>
+    parseSkillDocument(slug, fs.readFileSync(`media/skills/${slug}.md`, 'utf8')),
+  );
+
+  for (const [location, root] of [['workspace', ''], ['user', '~/']] as const) {
+    test(`stays within 1,500 characters and says when to read each ${location} skill file`, () => {
+      const section = renderAgentsSection(skills, location);
+      const block = upsertManagedBlock('', section).replace('# AGENTS\n\n', '').trimEnd();
+      assert.ok(block.startsWith(`<!-- ${MANAGED_BLOCK_MARKER}:start -->`));
+      // Measured with CRLF, the longest form the block is written in.
+      const length = block.split('\n').join('\r\n').length;
+      assert.ok(length <= 1500, `block is ${length} characters`);
+
+      assert.match(section, /Before you create, move or edit an MWNN card file .*read the MWNN Card Authoring skill file in full/);
+      for (const skill of skills) {
+        const line = section.split('\n').find((candidate) => candidate.includes(`**${skill.name}**`)) ?? '';
+        assert.ok(line.includes(`\`${root}.agents/skills/${skill.slug}/SKILL.md\``), line);
+        assert.match(line, /: Use when .*\.$/);
+        assert.ok(!section.includes(skill.body));
+      }
+      assert.match(section, /moving cards between columns/, 'the period in "e.g." does not cut the description short');
+    });
+  }
 });
 
 suite('bundled skill scheduling guidance', () => {
@@ -378,9 +417,9 @@ suite('bundled skill scheduling guidance', () => {
   test('every rendered install target carries the authoring schedule guidance', () => {
     const plan = planSkillInstallation([planImport, authoring], [...AI_ENVIRONMENTS], undefined);
     const authoringWrites = plan.writes.filter(
-      (write) => write.path.includes('mwnn-card-authoring') || write.path === 'AGENTS.md',
+      (write) => write.path.includes('mwnn-card-authoring'),
     );
-    assert.ok(authoringWrites.length > 0);
+    assert.equal(authoringWrites.length, AI_ENVIRONMENTS.length);
     for (const write of authoringWrites) {
       assert.match(write.content, /### Scheduling a card/, write.path);
     }

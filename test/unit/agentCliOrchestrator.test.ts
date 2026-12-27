@@ -245,7 +245,7 @@ suite('Usage Orchestrator choice', () => {
     assert.equal(await chosenProvider(orchestrator), 'cursor');
   });
 
-  test('the Activity entry names the CLI and why', () => {
+  test('the output-channel entry names the CLI and why', () => {
     const at = new Date(START);
     const reset = formatOrchestratorChoiceEntry(
       {
@@ -543,10 +543,13 @@ suite('Usage Orchestrator in the AI loop runner', () => {
     assert.equal(concurrent.max, 1, 'at most one handoff is active');
 
     const activity = board.card(cardId).activity ?? '';
-    assert.match(activity, /Usage Orchestrator chose OpenAI Codex CLI/);
+    assert.match(activity, /CLI: OpenAI Codex CLI \(50% left, soonest reset /);
     assert.match(activity, /Switched from OpenAI Codex CLI/);
-    assert.match(activity, /Usage Orchestrator chose Anthropic Claude Code CLI/);
-    assert.match(activity, /being drained until it stops accepting work/);
+    assert.match(activity, /CLI: Anthropic Claude Code CLI \(usage unknown, used until it stops accepting work\)/);
+    assert.equal(activity.match(/Usage Orchestrator dispatch \S+ started/g)?.length, 2, 'one start entry per attempt');
+    assert.doesNotMatch(activity, /Usage Orchestrator chose/);
+    assert.ok(rankings.some((line) => /Usage Orchestrator chose OpenAI Codex CLI/.test(line)));
+    assert.ok(rankings.some((line) => /being drained until it stops accepting work/.test(line)));
     assert.ok(rankings.some((line) => /skipped - .*Copilot/.test(line)));
 
     // The next stage re-ranks: Codex is out until its reset, so Claude Code
@@ -617,10 +620,11 @@ suite('Usage Orchestrator in the AI loop runner', () => {
     assert.match(observations[0] ?? '', /GitHub Copilot CLI/);
     assert.match(observations[1] ?? '', /claude-sonnet-5\.5/);
     assert.match(observations[1] ?? '', /Anthropic Claude Code CLI/);
-    assert.ok(observations.every((entry) => activity.includes(entry.trimEnd())));
-    assert.match(activity, /Usage Orchestrator chose GitHub Copilot CLI/);
+    assert.match(activity, /Actual model: "claude-opus-5\.5" \(none requested\)/);
+    assert.match(activity, /Actual model: "claude-sonnet-5\.5" \(none requested\)/);
+    assert.match(activity, /CLI: GitHub Copilot CLI \(/);
     assert.match(activity, /Switched from GitHub Copilot CLI to Anthropic Claude Code CLI/);
-    assert.match(activity, /Usage Orchestrator chose Anthropic Claude Code CLI/);
+    assert.match(activity, /CLI: Anthropic Claude Code CLI \(/);
   });
 
   test('records distinct requested and observed models for an orchestrated escalation retry', async () => {
@@ -672,12 +676,16 @@ suite('Usage Orchestrator in the AI loop runner', () => {
     const observations = output.filter((entry) => /Actual model: "copilot-model-/.test(entry));
     assert.equal(starts.length, 2);
     assert.equal(observations.length, 2);
-    assert.match(starts[0] ?? '', /Requested model: "cheap-model" \(source: the workspace default model;/);
+    assert.match(starts[0] ?? '', /Requested model: "cheap-model" \(source: the user default model;/);
     assert.match(starts[1] ?? '', /Requested model: "strong-model" \(source: the AI loop model escalation ladder;/);
     assert.match(observations[0] ?? '', /copilot-model-cheap/);
     assert.match(observations[1] ?? '', /copilot-model-strong/);
-    assert.ok(starts.every((entry) => board.card(cardId).activity?.includes(entry.trimEnd())));
-    assert.ok(observations.every((entry) => board.card(cardId).activity?.includes(entry.trimEnd())));
+    const activity = board.card(cardId).activity ?? '';
+    assert.equal(activity.match(/Usage Orchestrator dispatch \S+ started/g)?.length, 2);
+    assert.match(activity, /Model: "cheap-model" \(user default\)/);
+    assert.match(activity, /\(kept for a retry on a stronger model\)\.\nModel: "strong-model" \(escalation\)/);
+    assert.match(activity, /Actual model: "copilot-model-cheap" \(requested "cheap-model"\)/);
+    assert.match(activity, /Actual model: "copilot-model-strong" \(requested "strong-model"\)/);
   });
 
   test('pauses without advancing when no eligible CLI is left', async () => {
@@ -841,7 +849,9 @@ suite('Usage Orchestrator in Run Card with AI', () => {
       { codex: { kind: 'reported', provider: 'codex', remainingPercent: 12, resetsAt: START + HOUR } },
       { now: START },
     );
+    const channel: string[] = [];
     const harness = deps(board, {
+      onRanking: (lines) => channel.push(...lines),
       orchestrator: {
         choose: () => {
           chooseCalls += 1;
@@ -858,7 +868,8 @@ suite('Usage Orchestrator in Run Card with AI', () => {
     assert.equal(completed, true);
     assert.equal(chooseCalls, 1);
     assert.deepEqual(log, ['codex']);
-    assert.match(board.card(cardId).activity ?? '', /Usage Orchestrator chose OpenAI Codex CLI/);
+    assert.match(board.card(cardId).activity ?? '', /CLI: OpenAI Codex CLI \(12% left, soonest reset /);
+    assert.ok(channel.some((line) => /Usage Orchestrator chose OpenAI Codex CLI/.test(line)));
   });
 
   test('a fixed CLI choice never consults the orchestrator', async () => {

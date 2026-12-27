@@ -4,8 +4,10 @@
  */
 
 import * as path from 'node:path/posix';
+import { addUncoveredFollowUps, type CardFollowUp } from './cardFollowUps';
 import {
   BOARD_FILE_VERSION,
+  dropUnrecognizedAssignee,
   parseCard,
   parseColumns,
   serializeCard,
@@ -144,8 +146,14 @@ export interface BoardStore {
   editCard(cardId: string, title: string): Promise<BoardState>;
   duplicateCard(cardId: string): Promise<BoardState>;
   deleteCard(cardId: string): Promise<BoardState>;
-  moveCard(cardId: string, toColumnId: string, toIndex: number): Promise<BoardState>;
+  moveCard(cardId: string, toColumnId: string, toIndex: number, followUps?: readonly CardFollowUp[]): Promise<BoardState>;
   setAssignee(cardId: string, assignee: Card['assignee']): Promise<BoardState>;
+  /**
+   * While an AI loop definition run may write this card's assignee, reloads
+   * drop a value they cannot read, on this card or on cards added since,
+   * instead of treating the file as unreadable.
+   */
+  expectAssigneeDecision(cardId: string, expected: boolean): void;
   setDependencies(cardId: string, dependsOn: readonly string[]): Promise<BoardState>;
   setScheduledFor(cardId: string, scheduledFor: string | undefined): Promise<BoardState>;
   setPreferredModel(
@@ -223,6 +231,7 @@ export async function createBoardStore(deps: BoardStoreDeps): Promise<BoardStore
 
   // Starts as "no unreadable files" so a clean startup notifies nobody.
   let unreadableSignature = '[]';
+  let unreadableFiles: readonly UnreadableCardFile[] = [];
   let lastReadDocuments: readonly CardDocument[] = [];
 
   function reportUnreadable(files: readonly UnreadableCardFile[]): void {
@@ -231,6 +240,7 @@ export async function createBoardStore(deps: BoardStoreDeps): Promise<BoardStore
       return;
     }
     unreadableSignature = signature;
+    unreadableFiles = [...files];
     try {
       deps.onDidChangeUnreadableCards?.(files);
     } catch {
@@ -239,6 +249,26 @@ export async function createBoardStore(deps: BoardStoreDeps): Promise<BoardStore
   }
 
   reportUnreadable(initialUnreadable);
+
+  /** Cards an AI loop is defining, each with the cards that existed when it started. */
+  const assigneeDecisions = new Map<string, ReadonlySet<string>>();
+
+  async function dropUnrecognizedAssignees(files: readonly UnreadableCardFile[]): Promise<boolean> {
+    let changed = false;
+    for (const { fileName } of files) {
+      const cardId = fileName.slice(0, -3);
+      if (!assigneeDecisions.has(cardId) && ![...assigneeDecisions.values()].some((known) => !known.has(cardId))) {
+        continue;
+      }
+      const filePath = boardPath(deps.boardFolder, CARDS_DIR, fileName);
+      const repaired = dropUnrecognizedAssignee(await deps.fileSystem.readFile(filePath));
+      if (repaired !== undefined) {
+        await deps.fileSystem.writeFile(filePath, repaired);
+        changed = true;
+      }
+    }
+    return changed;
+  }
 
   // Reloads read card files leniently: one card that does not parse (an
   // external tool truncated it, overwrote it with a fragment, or is mid-write)
@@ -257,7 +287,11 @@ export async function createBoardStore(deps: BoardStoreDeps): Promise<BoardStore
       const fallback = new Map(
         buildCardDocuments(state, lastReadDocuments).map((document) => [document.card.id, document]),
       );
-      const snapshot = await readBoardSnapshot(deps, { fallback, unreadable });
+      let snapshot = await readBoardSnapshot(deps, { fallback, unreadable });
+      if (unreadable.length > 0 && await dropUnrecognizedAssignees(unreadable)) {
+        unreadable.length = 0;
+        snapshot = await readBoardSnapshot(deps, { fallback, unreadable });
+      }
       state = snapshot.state;
       lastReadDocuments = snapshot.documents;
       reportUnreadable(unreadable);
@@ -330,9 +364,25 @@ export async function createBoardStore(deps: BoardStoreDeps): Promise<BoardStore
     editCard: (cardId, title) => runQueued((current) => editCard(current, cardId, title)),
     duplicateCard: (cardId) => runQueued((current) => duplicateCard(current, cardId)),
     deleteCard: (cardId) => runQueued((current) => deleteCard(current, cardId)),
-    moveCard: (cardId, toColumnId, toIndex) =>
-      runQueued((current) => moveCard(current, cardId, toColumnId, toIndex)),
+    moveCard: (cardId, toColumnId, toIndex, followUps) => runQueued((current) => {
+      const moved = moveCard(current, cardId, toColumnId, toIndex);
+      return followUps?.length && moved.columns.some((column) => column.id === toColumnId
+        && column.cards.some((card) => card.id === cardId))
+        ? addUncoveredFollowUps(moved, cardId, followUps)
+        : moved;
+    }),
     setAssignee: (cardId, assignee) => runQueued((current) => setAssignee(current, cardId, assignee)),
+    expectAssigneeDecision: (cardId, expected) => {
+      if (expected) {
+        // An unreadable file is not a card yet, but it was here first: keep it out of reach.
+        assigneeDecisions.set(cardId, new Set([
+          ...state.columns.flatMap((column) => column.cards.map((card) => card.id)),
+          ...unreadableFiles.map((file) => file.fileName.slice(0, -3)),
+        ]));
+      } else {
+        assigneeDecisions.delete(cardId);
+      }
+    },
     setDependencies: (cardId, dependsOn) => runQueued((current) => setDependencies(current, cardId, dependsOn)),
     setScheduledFor: (cardId, scheduledFor) =>
       runQueued((current) => setScheduledFor(current, cardId, scheduledFor)),
@@ -1033,9 +1083,9 @@ function buildBoardReadme(): string {
     '- `assignee` (optional) — `{ kind: ai }`, `{ kind: ai, name: Codex }`, or `{ kind: human, name: Alice }`. Omit the key for unassigned.',
     '- `dependsOn` (optional) — array of ids of other cards this card is blocked by, e.g. `[card-x, card-y]`. Omit the key when there are none.',
     '- `scheduledFor` (optional) — local wall time at minute precision, e.g. `scheduledFor: "2026-11-01T09:30"` (`YYYY-MM-DDTHH:mm`, no timezone or UTC conversion). Date-only `YYYY-MM-DD` normalizes to local midnight (`T00:00`); invalid values are ignored. Omit the key to clear. While now is strictly before this time, the card is blocked alongside any unfinished dependencies: it cannot advance past Ready, does not count toward Ready reverse-WIP, and the AI Loop skips it. At or after the time, only the schedule hold expires; dependencies still apply. Blocked cards beyond Ready are relocated back to Ready.',
-    '- `preferredModel.<provider>` (optional) — free-form name of the AI model this card should be run with **on that agent CLI**, spelled the way that CLI spells it, e.g. `preferredModel.claude-code: claude-opus-5`. One key per provider, where `<provider>` is one of `copilot`, `codex`, `claude-code`, or `cursor`; an unknown provider key is ignored. A card never chooses its own CLI — the CLI is picked per dispatch, and the credit fallback can change it mid-run — so the model is scoped to the CLI it is valid for, and the entry for whichever provider actually runs is the one that is used. When a provider has no key (or its value is blank), the rule for the AI loop stage being run (`mwnn-kanban.agentCliStageModels`) is used, else the workspace default for that CLI (`mwnn-kanban.agentCliModels`), else the model that CLI runs by default. Omit a key entirely rather than writing an empty value.',
+    '- `preferredModel.<provider>` (optional) — free-form name of the AI model this card should be run with **on that agent CLI**, spelled the way that CLI spells it, e.g. `preferredModel.claude-code: claude-opus-5`. One key per provider, where `<provider>` is one of `copilot`, `codex`, `claude-code`, or `cursor`; an unknown provider key is ignored. A card never chooses its own CLI — the CLI is picked per dispatch, and the credit fallback can change it mid-run — so the model is scoped to the CLI it is valid for, and the entry for whichever provider actually runs is the one that is used. When a provider has no key (or its value is blank), the rule for the AI loop stage being run (`mwnn-kanban.agentCliStageModels`) is used, else your per-user default for that CLI (the first entry in the User setting `mwnn-kanban.agentCliModels`; Workspace values are ignored), else the model that CLI runs by default. Omit a key entirely rather than writing an empty value.',
     '- `preferredModel` (legacy, optional) — a single bare `preferredModel` scalar predates per-provider scoping. It is still read, and applies to every provider that has no `preferredModel.<provider>` key of its own, so an existing card keeps working unchanged. The extension never writes the bare key again: the next time it saves that card, the value is migrated to the per-provider keys.',
-    '- `thinkingLevel.<provider>` (optional) — free-form name of the thinking level (reasoning effort) this card should be run at **on that agent CLI**, spelled the way that CLI spells it, e.g. `thinkingLevel.claude-code: high`. One key per provider, using the same four provider ids; an unknown provider key or a blank value is ignored. A second axis of the same selection and fully independent of the model — how hard the agent thinks, not which model runs — and scoped per provider for the same reason the model is. When a provider has no key, the rule for the AI loop stage being run (`mwnn-kanban.agentCliStageThinkingLevels`) is used, else the workspace default for that CLI (`mwnn-kanban.agentCliThinkingLevels`), else the default effort that CLI runs at. Codex CLI uses its `model_reasoning_effort` config override; Copilot CLI and Claude Code CLI accept `--effort <level>`. Cursor Agent CLI does not accept an effort argument, so its level is recorded on the card as not applied and the run proceeds at its default effort. Omit a key entirely rather than writing an empty value.',
+    '- `thinkingLevel.<provider>` (optional) — free-form name of the thinking level (reasoning effort) this card should be run at **on that agent CLI**, spelled the way that CLI spells it, e.g. `thinkingLevel.claude-code: high`. One key per provider, using the same four provider ids; an unknown provider key or a blank value is ignored. A second axis of the same selection and fully independent of the model — how hard the agent thinks, not which model runs — and scoped per provider for the same reason the model is. When a provider has no key, the rule for the AI loop stage being run (`mwnn-kanban.agentCliStageThinkingLevels`) is used, else your per-user default for that CLI (the User setting `mwnn-kanban.agentCliThinkingLevels`; Workspace values are ignored), else the default effort that CLI runs at. Codex CLI uses its `model_reasoning_effort` config override; Copilot CLI and Claude Code CLI accept `--effort <level>`. Cursor Agent CLI does not accept an effort argument, so its level is recorded on the card as not applied and the run proceeds at its default effort. Omit a key entirely rather than writing an empty value.',
     '',
     'Frontmatter values are bare YAML-ish scalars: JSON-quote any value that is empty, starts or ends with whitespace, or contains `:` `{` `}` `[` `]` `"` or `#` — for example `preferredModel.copilot: "openai/gpt-5: preview"`.',
     '',

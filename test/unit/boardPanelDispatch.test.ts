@@ -20,6 +20,11 @@ class Events {
   fire(): void {}
 }
 
+/** Both scopes hold lists; only the User ones may reach the board. */
+const inspectLists = (key: string): unknown => key === 'agentCliModels'
+  ? { globalValue: { codex: ['user-model'] }, workspaceValue: { codex: ['project-model'], cursor: ['project-model'] } }
+  : { globalValue: { codex: 'high' }, workspaceFolderValue: { codex: 'max' } };
+
 test('a rejected panel mutation shows an error naming the action and reposts the board', async () => {
   const errors: string[] = [];
   const posted: { type?: string }[] = [];
@@ -54,7 +59,7 @@ test('a rejected panel mutation shows an error naming the action and reposts the
     EventEmitter: Events,
     TabInputWebview: class {},
     Uri: { joinPath: (...parts: unknown[]) => parts.join('/') },
-    workspace: { getConfiguration: () => ({ get: (_key: string, fallback: unknown) => fallback }) },
+    workspace: { getConfiguration: () => ({ get: (_key: string, fallback: unknown) => fallback, inspect: inspectLists }) },
     window: {
       tabGroups: { all: [], activeTabGroup: { viewColumn: 1 }, close: async () => true },
       createWebviewPanel: () => panel,
@@ -99,6 +104,9 @@ test('a rejected panel mutation shows an error naming the action and reposts the
   assert.match(errors[0]!, /\.mwnn\/cards\/card-x\.md/);
   assert.match(errors[0]!, /Invalid frontmatter line: <<<<<<< HEAD/);
   assert.ok(posted.some((message) => message.type === 'state'), 'the board is reposted after the failure');
+  const state = posted.find((message) => message.type === 'state') as Record<string, unknown>;
+  assert.deepEqual(state['modelSuggestions'], { codex: ['user-model'] }, 'card pickers offer only the User lists');
+  assert.deepEqual(state['thinkingLevelSuggestions'], { codex: ['high'] });
   panel.dispose();
 });
 
@@ -136,7 +144,7 @@ test('a refused moveCard reports unreadable file names and reposts state, while 
     EventEmitter: Events,
     TabInputWebview: class {},
     Uri: { joinPath: (...parts: unknown[]) => parts.join('/') },
-    workspace: { getConfiguration: () => ({ get: (_key: string, fallback: unknown) => fallback }) },
+    workspace: { getConfiguration: () => ({ get: (_key: string, fallback: unknown) => fallback, inspect: inspectLists }) },
     window: {
       tabGroups: { all: [], activeTabGroup: { viewColumn: 1 }, close: async () => true },
       createWebviewPanel: () => panel,
@@ -276,7 +284,7 @@ test('setAssignee with AI on a Ready card keeps the card in Ready with no auto-s
     EventEmitter: Events,
     TabInputWebview: class {},
     Uri: { joinPath: (...parts: unknown[]) => parts.join('/') },
-    workspace: { getConfiguration: () => ({ get: (_key: string, fallback: unknown) => fallback }) },
+    workspace: { getConfiguration: () => ({ get: (_key: string, fallback: unknown) => fallback, inspect: inspectLists }) },
     window: {
       tabGroups: { all: [], activeTabGroup: { viewColumn: 1 }, close: async () => true },
       createWebviewPanel: () => panel,

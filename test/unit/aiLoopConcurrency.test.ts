@@ -203,6 +203,23 @@ suite('AI loop concurrent slots', () => {
     assert.equal(summary.parked.length, 3);
   });
 
+  test('the parallel-slots progress line names the CLI each running card uses', async () => {
+    const { state, ids } = boardWithAiCards(2);
+    const board = fakeStore(state);
+    const fake = slowGateways(board.store);
+    const events: string[] = [];
+    const clis = new Map([[ids[0], 'OpenAI Codex CLI']]);
+    await runBoardLoop(board.store, fake.gateways, control, {
+      concurrency: 2,
+      onEvent: (message) => events.push(message),
+      describeSlot: (cardId) => clis.get(cardId),
+    });
+    const line = events.find((message) => message.startsWith('Running 2 of 2 parallel slots'));
+    assert.ok(line, 'both slots were reported running');
+    assert.match(line, /" \(OpenAI Codex CLI\)/);
+    assert.equal(line.match(/\(OpenAI Codex CLI\)/g)?.length, 1, 'a card without a known CLI gets no label');
+  });
+
   test('a serial run (the default) never overlaps hand-offs', async () => {
     const { state } = boardWithAiCards(3);
     const board = fakeStore(state);

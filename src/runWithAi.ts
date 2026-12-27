@@ -42,6 +42,7 @@ import {
   resolveAgentCliModel,
 } from './agentCliModels';
 import {
+  describeOrchestratorChoiceBriefly,
   formatOrchestratorChoiceEntry,
   formatOrchestratorRanking,
   type AgentCliUsageOrchestrator,
@@ -204,7 +205,7 @@ export interface RunWithAiBoardStore extends AgentCliHandoffStore {
 export interface RunCardWithAgentCliDeps {
   readonly configuredPaths: AgentCliPathOverrides;
   /**
-   * Validated workspace model lists. Supplies the model when the card names
+   * Validated user model lists. Supplies the model when the card names
    * none and no stage rule applies; omitting it leaves the CLI on its own
    * default model.
    */
@@ -216,7 +217,7 @@ export interface RunCardWithAgentCliDeps {
    */
   readonly stageModels?: AgentCliStageModels;
   /**
-   * Validated per-provider workspace default thinking levels. Supplies the
+   * Validated per-provider user default thinking levels. Supplies the
    * effort when the card names none and no stage rule applies; omitting it
    * leaves the CLI at its own default effort.
    */
@@ -260,8 +261,8 @@ export interface RunCardWithAgentCliDeps {
   readonly onRanking?: (lines: readonly string[]) => void;
   /**
    * When a define/run fails because the CLI refused the model name, open the
-   * recovery GUI (model, thinking level, workspace/user scope), persist the
-   * choice, and return it so this attempt can re-dispatch immediately.
+   * recovery GUI (model and thinking level), save the choice to the
+   * User lists, and return it so this attempt can re-dispatch immediately.
    * Returning undefined (cancel) abandons the dispatch without writing.
    * Never called for non-model failures.
    */
@@ -317,7 +318,7 @@ export async function runCardWithAgentCli(
   // A restart abandoned this attempt: it must now write, say and launch nothing.
   const superseded = (): boolean => deps.lease?.signal.aborted === true;
   let target: AgentCliTarget;
-  let choiceEntry: string | undefined;
+  let choiceReason: string | undefined;
   if (request.provider === 'orchestrator') {
     const orchestrator = deps.orchestrator;
     if (!orchestrator) {
@@ -350,7 +351,9 @@ export async function runCardWithAgentCli(
       return false;
     }
     target = decision.target;
-    choiceEntry = formatOrchestratorChoiceEntry(decision.chosen, request.kind);
+    deps.onRanking?.(formatOrchestratorChoiceEntry(decision.chosen, request.kind).split('\n'));
+    // The hand-off writes this on the card, in its start or not-started entry.
+    choiceReason = describeOrchestratorChoiceBriefly(decision.chosen);
   } else {
     const resolveTarget = deps.resolveTarget ?? resolveAgentCliTarget;
     const resolution = await resolveTarget(request.provider, deps.configuredPaths, { cwd: deps.cwd });
@@ -369,9 +372,6 @@ export async function runCardWithAgentCli(
   }
   if (superseded()) {
     return false;
-  }
-  if (choiceEntry !== undefined) {
-    await deps.store.appendActivity(request.card.id, choiceEntry);
   }
 
   const runHandoff = deps.runHandoff ?? runAgentCliCardHandoff;
@@ -430,6 +430,7 @@ export async function runCardWithAgentCli(
           {
             ...(observer ? { observer } : {}),
             ...(request.provider === 'orchestrator' ? { orchestrated: true } : {}),
+            ...(choiceReason !== undefined ? { orchestratorChoice: { reason: choiceReason } } : {}),
           },
         );
       },
@@ -466,7 +467,6 @@ export async function runCardWithAgentCli(
           )
         : [],
       thinkingSupported,
-      workspaceAvailable: true,
     }, deps.lease?.signal);
     // The recovery prompt can outlive a restart; its answer then belongs to
     // an abandoned attempt, which re-dispatches and writes nothing.
@@ -492,6 +492,9 @@ export async function runCardWithAgentCli(
           recovery.thinkingLevel,
         );
       }
+    }
+    if (choiceReason !== undefined) {
+      choiceReason = 'retrying with the model picked after a rejection';
     }
     escalatedModel = recovery.model;
     escalatedThinkingLevel = recovery.thinkingLevel;

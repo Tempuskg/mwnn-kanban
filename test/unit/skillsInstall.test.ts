@@ -6,6 +6,8 @@ import { afterEach, beforeEach, suite, test } from 'node:test';
 import type { FileSystemLike } from '../../src/boardStore';
 import {
   parseSkillDocument,
+  renderAgentsSection,
+  renderClaudeSkill,
   resolveSkillsInstallLocation,
   type AiEnvironment,
   type SkillSource,
@@ -146,6 +148,8 @@ suite('Import Plan skill installation scope isolation', () => {
       const expected = [
         path.join(home, '.copilot', 'skills', 'mwnn-plan-import', 'SKILL.md'),
         path.join(home, '.copilot', 'skills', 'mwnn-card-authoring', 'SKILL.md'),
+        path.join(home, '.agents', 'skills', 'mwnn-plan-import', 'SKILL.md'),
+        path.join(home, '.agents', 'skills', 'mwnn-card-authoring', 'SKILL.md'),
         path.join(codexHome, 'AGENTS.md'),
         path.join(home, '.claude', 'skills', 'mwnn-plan-import', 'SKILL.md'),
         path.join(home, '.claude', 'skills', 'mwnn-card-authoring', 'SKILL.md'),
@@ -153,14 +157,16 @@ suite('Import Plan skill installation scope isolation', () => {
       assert.deepEqual([...written].sort(), [...expected].sort());
 
       for (const slug of SLUGS) {
-        for (const tool of ['.copilot', '.claude']) {
+        for (const tool of ['.copilot', '.claude', '.agents']) {
           const content = await fs.readFile(path.join(home, tool, 'skills', slug, 'SKILL.md'), 'utf8');
           assert.match(content, new RegExp(`^---\\nname: ${slug}\\n`));
         }
       }
       const codexAgents = await fs.readFile(path.join(codexHome, 'AGENTS.md'), 'utf8');
       for (const skill of skills) {
-        assert.ok(codexAgents.includes(`### ${skill.name}`), `Codex AGENTS.md is missing ${skill.name}`);
+        assert.ok(codexAgents.includes(`~/.agents/skills/${skill.slug}/SKILL.md`), `Codex AGENTS.md is missing ${skill.name}`);
+        const codexSkill = await fs.readFile(path.join(home, '.agents', 'skills', skill.slug, 'SKILL.md'), 'utf8');
+        assert.ok(codexSkill.includes(skill.body), `Codex ${skill.slug} has the full text`);
       }
 
       // Handoff references are absolute user paths for the chosen provider, and each exists.
@@ -171,7 +177,7 @@ suite('Import Plan skill installation scope isolation', () => {
         await fs.access(reference);
       }
       if (providerEnv === 'codex') {
-        assert.deepEqual(references, [path.join(codexHome, 'AGENTS.md')]);
+        assert.deepEqual(references, SLUGS.map((slug) => path.join(home, '.agents', 'skills', slug, 'SKILL.md')));
       }
     });
   }
@@ -210,7 +216,7 @@ suite('Import Plan skill installation scope isolation', () => {
     const agents = await fs.readFile(path.join(codexHome, 'AGENTS.md'), 'utf8');
     assert.ok(agents.startsWith(unrelated), 'unrelated Codex instructions are kept');
     for (const skill of skills) {
-      assert.ok(agents.includes(`### ${skill.name}`));
+      assert.ok(agents.includes(`.agents/skills/${skill.slug}/SKILL.md`));
     }
     assert.equal(await fs.readFile(otherSkill, 'utf8'), '---\nname: my-own-skill\n---\nMine.\n');
 
@@ -230,7 +236,7 @@ suite('Import Plan skill installation scope isolation', () => {
     assert.ok(written.includes(agentsPath), 'Codex block goes to ~/.codex/AGENTS.md');
     await assert.rejects(fs.access(codexHome));
     assert.deepEqual(skipped, ['cursor']);
-    assert.deepEqual(references, [agentsPath]);
+    assert.deepEqual(references, SLUGS.map((slug) => path.join(home, '.agents', 'skills', slug, 'SKILL.md')));
   });
 
   for (const providerEnv of ['claude-code', 'copilot', 'codex'] as const) {
@@ -250,11 +256,13 @@ suite('Import Plan skill installation scope isolation', () => {
         assert.ok(after.has(`.github/instructions/${slug}.instructions.md`), `copilot ${slug}`);
         assert.ok(after.has(`.claude/skills/${slug}/SKILL.md`), `claude ${slug}`);
         assert.ok(after.has(`.cursor/rules/${slug}.mdc`), `cursor ${slug}`);
+        const skill = skills.find((candidate) => candidate.slug === slug);
+        assert.ok(skill && after.get(`.agents/skills/${slug}/SKILL.md`)?.includes(skill.body), `codex ${slug}`);
       }
       const agents = after.get('AGENTS.md') ?? '';
       assert.ok(agents.startsWith('# Repo agents\n\nKeep this.\n'), 'existing AGENTS.md content is kept');
       for (const skill of skills) {
-        assert.ok(agents.includes(`### ${skill.name}`));
+        assert.ok(agents.includes(`.agents/skills/${skill.slug}/SKILL.md`));
       }
       assert.equal(after.get('.github/copilot-instructions.md'), '# Repo copilot rules\n');
 
@@ -470,15 +478,22 @@ suite('Installed skill refresh on activation', () => {
       userFs: nodeUserFs(tempRoot, userWritten),
     });
 
-    assert.deepEqual([...refreshed].sort(), ['AGENTS.md', codexAgents].sort());
-    assert.deepEqual(userWritten, [codexAgents]);
+    const wsSkills = SLUGS.map((slug) => `.agents/skills/${slug}/SKILL.md`);
+    const userSkills = SLUGS.map((slug) => path.join(home, '.agents', 'skills', slug, 'SKILL.md'));
+    // Skill files come before the block that points to them.
+    assert.deepEqual(refreshed, [...wsSkills, 'AGENTS.md', ...userSkills, codexAgents]);
+    assert.deepEqual(userWritten, [...userSkills, codexAgents]);
+    for (const full of [...wsSkills.map((rel) => path.join(workspace, ...rel.split('/'))), ...userSkills]) {
+      const skill = skills.find((candidate) => full.includes(candidate.slug));
+      assert.ok(skill);
+      assert.equal(await fs.readFile(full, 'utf8'), renderClaudeSkill(skill));
+    }
 
-    for (const filePath of [path.join(workspace, 'AGENTS.md'), codexAgents]) {
+    for (const [filePath, location] of [[path.join(workspace, 'AGENTS.md'), 'workspace'], [codexAgents, 'user']] as const) {
       const updated = await fs.readFile(filePath, 'utf8');
-      assert.ok(updated.startsWith(prefix), `prefix preserved in ${filePath}`);
-      assert.ok(updated.endsWith(suffix), `suffix preserved in ${filePath}`);
-      assert.ok(updated.includes('scheduledFor'), `managed block refreshed in ${filePath}`);
-      assert.ok(!updated.includes('stale body'), `stale body replaced in ${filePath}`);
+      const pointer = renderAgentsSection(skills, location).split('\n').join('\r\n');
+      const block = `<!-- mwnn-kanban:skills:start -->\r\n${pointer}\r\n<!-- mwnn-kanban:skills:end -->`;
+      assert.equal(updated, `${prefix}${block}${suffix}`);
     }
 
     // Second run writes nothing.
@@ -491,6 +506,76 @@ suite('Installed skill refresh on activation', () => {
     });
     assert.deepEqual(secondRefreshed, []);
     assert.deepEqual(secondUserWrites, []);
+  });
+
+  for (const scope of ['workspace', 'user'] as const) {
+    test(`a failed ${scope} skill-file write leaves the full block in place and is logged`, async () => {
+      const original = '# Mine\n<!-- mwnn-kanban:skills:start -->\nfull text\n<!-- mwnn-kanban:skills:end -->\ntail\n';
+      const wsAgents = path.join(workspace, 'AGENTS.md');
+      const userAgents = path.join(home, '.codex', 'AGENTS.md');
+      await fs.mkdir(path.dirname(userAgents), { recursive: true });
+      await fs.writeFile(wsAgents, original);
+      await fs.writeFile(userAgents, original);
+
+      // Only the second skill fails, so one success must not be enough.
+      const failsFor = (target: string): void => {
+        if (target.includes('.agents') && target.includes('mwnn-card-authoring')) {
+          throw new Error('EACCES: denied');
+        }
+      };
+      const wsFs = nodeWorkspaceFs(workspace);
+      const userFs = nodeUserFs(tempRoot, []);
+      const logs: string[] = [];
+      await refreshInstalledSkills({
+        skills,
+        workspaceFs: scope === 'user' ? wsFs : {
+          ...wsFs,
+          writeFile: async (relative, content) => {
+            failsFor(relative);
+            await wsFs.writeFile(relative, content);
+          },
+        },
+        userFolders: folders,
+        userFs: scope === 'workspace' ? userFs : {
+          ...userFs,
+          write: async (target, content) => {
+            failsFor(target);
+            await userFs.write(target, content);
+          },
+        },
+        log: (message) => logs.push(message),
+      });
+
+      const [failed, other] = scope === 'workspace' ? [wsAgents, userAgents] : [userAgents, wsAgents];
+      assert.equal(await fs.readFile(failed, 'utf8'), original);
+      assert.ok(!(await fs.readFile(other, 'utf8')).includes('full text'), 'the other scope is still converted');
+      assert.ok(logs.some((message) => message.includes('mwnn-card-authoring') && message.includes('EACCES: denied')), logs.join('\n'));
+      assert.ok(logs.some((message) => message.includes('unchanged')), logs.join('\n'));
+    });
+  }
+
+  test('later activations refresh outdated Codex skill files at both scopes', async () => {
+    const targets = [
+      path.join(workspace, '.agents', 'skills', 'mwnn-card-authoring', 'SKILL.md'),
+      path.join(home, '.agents', 'skills', 'mwnn-card-authoring', 'SKILL.md'),
+    ];
+    for (const full of targets) {
+      await fs.mkdir(path.dirname(full), { recursive: true });
+      await fs.writeFile(full, 'stale\n');
+    }
+
+    const refreshed = await refreshInstalledSkills({
+      skills,
+      workspaceFs: nodeWorkspaceFs(workspace),
+      userFolders: folders,
+      userFs: nodeUserFs(tempRoot, []),
+    });
+
+    // No managed block here: the outdated copies are refreshed, and the missing sibling is not created.
+    assert.deepEqual(refreshed, ['.agents/skills/mwnn-card-authoring/SKILL.md', targets[1]]);
+    for (const full of targets) {
+      assert.ok((await fs.readFile(full, 'utf8')).includes('scheduledFor'));
+    }
   });
 
   test('logs read or write failures and does not throw', async () => {

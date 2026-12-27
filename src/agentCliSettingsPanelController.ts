@@ -26,6 +26,7 @@ import {
   type AgentCliSettingsEdit,
   type AgentCliSettingsValue,
 } from './agentCliSettingsEditor';
+import { readUserAgentCliList } from './agentCliUserLists';
 import { mergeAgentCliStagePreferences, readAgentCliStageModels, stageAgentCliModel } from './agentCliModels';
 import {
   classifyCursorModelPool,
@@ -33,6 +34,7 @@ import {
 } from './cursorModelPool';
 import {
   isAgentCliSettingsPanelMessage,
+  type AgentCliSettingsPanelMessage,
   type AgentCliSettingsPanelProvider,
   type AgentCliSettingsPanelState,
   type AgentCliSettingsScope,
@@ -78,10 +80,6 @@ export function isAgentCliInstalledForSettingsPanel(
   return installed.has(agentCliExecutableProvider(provider));
 }
 
-function owns(value: unknown, key: string): boolean {
-  return typeof value === 'object' && value !== null && Object.hasOwn(value, key);
-}
-
 export function createAgentCliSettingsPanelController(deps: AgentCliSettingsPanelDeps): {
   readonly handle: (message: unknown) => Promise<void>;
   readonly refresh: () => void;
@@ -118,13 +116,12 @@ export function createAgentCliSettingsPanelController(deps: AgentCliSettingsPane
       scope = 'user';
     }
     const installed = new Set(deps.availableExecutableProviders());
-    const models = raw('agentCliModels');
-    const levels = raw('agentCliThinkingLevels');
+    // Per user: the same lists are shown and edited whichever scope is selected.
+    const models = readUserAgentCliList(deps, 'agentCliModels');
+    const levels = readUserAgentCliList(deps, 'agentCliThinkingLevels');
     const ownAccess = raw('agentCliAllowedProviders');
     const stageModels = raw('agentCliStageModels');
     const stageLevels = raw('agentCliStageThinkingLevels');
-    const inheritedModels = inherited('agentCliModels');
-    const inheritedLevels = inherited('agentCliThinkingLevels');
     const inheritedAccess = inherited('agentCliAllowedProviders');
     const ownStageModels = readAgentCliStageModels(stageModels);
     const ownStageLevels = readAgentCliStageModels(stageLevels);
@@ -157,8 +154,6 @@ export function createAgentCliSettingsPanelController(deps: AgentCliSettingsPane
             id, label: suggestions?.label ?? AGENT_CLI_LABELS[id],
             models: agentCliSettingsEntries(models, id),
             thinkingLevels: agentCliSettingsEntries(levels, id),
-            inheritedModels: owns(models, id) ? [] : agentCliSettingsEntries(inheritedModels, id),
-            inheritedThinkingLevels: owns(levels, id) ? [] : agentCliSettingsEntries(inheritedLevels, id),
             suggestedModels: suggestions?.suggestedModels ?? [],
             suggestedThinkingLevels: suggestions?.suggestedThinkingLevels ?? [],
             thinkingApplied: suggestions?.thinkingApplied ?? true,
@@ -179,16 +174,13 @@ export function createAgentCliSettingsPanelController(deps: AgentCliSettingsPane
           const stageLevelNames = configuredNames(ownStageLevels, lowerStageLevels);
           // Prefer this identity's own catalog; fall back to the shared Cursor
           // executable catalog (filtered by pool) when the identity has none yet.
-          const ownCatalogModels = [
-            ...agentCliSettingsEntries(models, provider), ...agentCliSettingsEntries(inheritedModels, provider),
-          ];
-          const sharedCatalogModels = [
-            ...agentCliSettingsEntries(models, executable), ...agentCliSettingsEntries(inheritedModels, executable),
-          ];
-          const catalogModels = ownCatalogModels.length > 0 ? ownCatalogModels : sharedCatalogModels;
+          const ownCatalogModels = agentCliSettingsEntries(models, provider);
+          const catalogModels = ownCatalogModels.length > 0
+            ? ownCatalogModels
+            : agentCliSettingsEntries(models, executable);
           const catalogLevels = [
-            ...agentCliSettingsEntries(levels, provider), ...agentCliSettingsEntries(inheritedLevels, provider),
-            ...agentCliSettingsEntries(levels, executable), ...agentCliSettingsEntries(inheritedLevels, executable),
+            ...agentCliSettingsEntries(levels, provider),
+            ...agentCliSettingsEntries(levels, executable),
           ];
           return {
             id, provider,
@@ -209,6 +201,25 @@ export function createAgentCliSettingsPanelController(deps: AgentCliSettingsPane
     });
   };
 
+  /** Write a valid edit, or show why it was refused; either way re-post the state. */
+  const save = async (
+    key: AgentCliPanelSetting,
+    edit: AgentCliSettingsEdit,
+    target: AgentCliSettingsScope,
+  ): Promise<void> => {
+    if (!edit.ok) {
+      error = edit.reason;
+      refresh();
+      return;
+    }
+    try {
+      await deps.update(key, edit.value, target);
+    } catch (cause) {
+      error = `Could not save settings: ${cause instanceof Error ? cause.message : String(cause)}`;
+    }
+    refresh();
+  };
+
   const processMessage = async (value: unknown): Promise<void> => {
     if (!isAgentCliSettingsPanelMessage(value)) {
       error = 'Invalid settings message; nothing was written.';
@@ -227,6 +238,11 @@ export function createAgentCliSettingsPanelController(deps: AgentCliSettingsPane
         error = `Could not save settings: ${cause instanceof Error ? cause.message : String(cause)}`;
       }
       refresh();
+      return;
+    }
+    if (value.type === 'settingsListEdit') {
+      const key = value.list === 'models' ? 'agentCliModels' : 'agentCliThinkingLevels';
+      await save(key, editList(readUserAgentCliList(deps, key), value), 'user');
       return;
     }
     if (value.scope === 'workspace' && !deps.workspaceAvailable()) {
@@ -257,42 +273,11 @@ export function createAgentCliSettingsPanelController(deps: AgentCliSettingsPane
       refresh();
       return;
     }
-    const key: AgentCliPanelSetting = value.type === 'settingsStageEdit'
-      ? value.list === 'models' ? 'agentCliStageModels' : 'agentCliStageThinkingLevels'
-      : value.list === 'models' ? 'agentCliModels' : 'agentCliThinkingLevels';
+    const key = value.list === 'models' ? 'agentCliStageModels' : 'agentCliStageThinkingLevels';
     const current = raw(key);
-    let edit: AgentCliSettingsEdit;
-    if (value.type === 'settingsStageEdit') {
-      edit = value.action === 'remove'
-        ? removeAgentCliSettingsStage(current, value.stage, value.provider)
-        : setAgentCliSettingsStage(current, value.list, value.stage, value.provider, value.name);
-    } else {
-      switch (value.action) {
-        case 'add':
-          edit = addAgentCliSettingsEntry(current, value.list, value.provider, value.name);
-          break;
-        case 'remove':
-          edit = removeAgentCliSettingsEntry(current, value.list, value.provider, value.name);
-          break;
-        case 'makeDefault':
-          edit = makeAgentCliSettingsDefault(current, value.list, value.provider, value.name);
-          break;
-        case 'clear':
-          edit = clearAgentCliSettingsProvider(current, value.list, value.provider);
-          break;
-      }
-    }
-    if (!edit.ok) {
-      error = edit.reason;
-      refresh();
-      return;
-    }
-    try {
-      await deps.update(key, edit.value, scope);
-    } catch (cause) {
-      error = `Could not save settings: ${cause instanceof Error ? cause.message : String(cause)}`;
-    }
-    refresh();
+    await save(key, value.action === 'remove'
+      ? removeAgentCliSettingsStage(current, value.stage, value.provider)
+      : setAgentCliSettingsStage(current, value.list, value.stage, value.provider, value.name), scope);
   };
 
   return {
@@ -302,6 +287,23 @@ export function createAgentCliSettingsPanelController(deps: AgentCliSettingsPane
       return pending;
     },
   };
+}
+
+function editList(
+  current: unknown,
+  message: Extract<AgentCliSettingsPanelMessage, { type: 'settingsListEdit' }>,
+): AgentCliSettingsEdit {
+  const { action, list, provider, name } = message;
+  switch (action) {
+    case 'add':
+      return addAgentCliSettingsEntry(current, list, provider, name);
+    case 'remove':
+      return removeAgentCliSettingsEntry(current, list, provider, name);
+    case 'makeDefault':
+      return makeAgentCliSettingsDefault(current, list, provider, name);
+    case 'clear':
+      return clearAgentCliSettingsProvider(current, list, provider);
+  }
 }
 
 /** Auto vs Other Models for Cursor stage rows; other stage providers are unfiltered. */

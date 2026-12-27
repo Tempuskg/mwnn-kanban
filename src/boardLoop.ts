@@ -5,7 +5,8 @@
  *     human by default; with `verifyWithAi`, it instead asks an agent to verify
  *     the finished work and moves only an explicit pass into Done,
  *   - triages unassigned cards by asking the AI whether the card is doable by
- *     an agent (filling in the definition first when the card is title-only);
+ *     an agent. A title-only card is defined first, and that same run is asked
+ *     to pick the assignee; a separate triage follows only when it did not;
  *     a card the loop defines this way is placed at the end of the Ready
  *     column and then continues through the normal flow. With the
  *     `reviewFreshDefinitions` option it instead rests in Ready for the
@@ -22,6 +23,8 @@
  */
 
 import { cardNeedsDefinition } from './cardDefinition';
+import { readCardFollowUps, type CardFollowUp } from './cardFollowUps';
+import { hasTriageDecisionEntry, TRIAGE_DECISION_ENTRY_SHAPE, TRIAGE_DECISION_RULES } from './cardTriage';
 import { parseVerificationVerdict } from './cardVerification';
 import { implementationWipLimit, readAiLoopConcurrency } from './aiLoopConcurrency';
 import { insertIndexForColumnPlacement, isCardBlocked, readyState } from './utils';
@@ -44,10 +47,16 @@ const DEFAULT_POLL_INTERVAL_MS = 2_000;
 /** Subset of the BoardStore the loop mutates through (never direct file writes). */
 export interface LoopStore {
   reload(): Promise<BoardState>;
-  moveCard(cardId: string, toColumnId: string, toIndex: number): Promise<unknown>;
+  moveCard(cardId: string, toColumnId: string, toIndex: number, followUps?: readonly CardFollowUp[]): Promise<unknown>;
   setAssignee(cardId: string, assignee: Assignee | undefined): Promise<unknown>;
   setAcceptanceCriteria(cardId: string, acceptanceCriteria: string): Promise<unknown>;
   appendActivity(cardId: string, entry: string): Promise<unknown>;
+  /**
+   * Tell the store that a definition run may write this card's assignee (or
+   * stop expecting it). Meanwhile an unrecognized value is dropped instead of
+   * making the card file unreadable, so the loop can triage the card itself.
+   */
+  expectAssigneeDecision?(cardId: string, expected: boolean): void;
 }
 
 /**
@@ -82,6 +91,12 @@ export interface LoopGateways {
   requestTriage(card: Card): Promise<LoopHandoffResult>;
   /** Hand a finished card to the AI verification flow. False = hand-off failed. */
   verifyCard?(card: Card): Promise<LoopHandoffResult>;
+  /**
+   * Bring a card's finished implementation into the main tree before it moves
+   * on, e.g. merging its worktree branch. False = it could not; the gateway has
+   * recorded a `STATUS: BLOCKED` reason and the card stays put for a human.
+   */
+  integrateCard?(card: Card): Promise<boolean>;
 }
 
 export interface LoopControl {
@@ -130,6 +145,8 @@ export interface LoopOptions {
   readonly concurrency?: number;
   /** Appended to wait progress lines, e.g. the licence-cap upgrade nudge. */
   readonly concurrencyNote?: string;
+  /** Names what runs a card in flight (its agent CLI) for the parallel-slots progress line. */
+  readonly describeSlot?: (cardId: string) => string | undefined;
   /**
    * When true (orchestrated CLI runs), a Ready card is dispatched while still
    * in Ready so the Usage Orchestrator can choose a CLI — and wait when none
@@ -170,6 +187,13 @@ interface WaitRecord {
   requestedAt: number;
 }
 
+interface DefinitionRequestRecord extends WaitRecord {
+  /** Length of Activity before the hand-off, so only this run's triage note counts. */
+  readonly activityBaseline?: number;
+  /** Cards on the board before the hand-off, to recognize cards split from this one. */
+  readonly knownCardIds?: ReadonlySet<string>;
+}
+
 interface TriageRequestRecord extends WaitRecord {
   /**
    * Length of the card's activity when the triage hand-off completed, so the
@@ -191,7 +215,7 @@ export interface LoopSession {
   /** Cards the loop gave up on this run (failed hand-off, BLOCKED report, undecidable triage). */
   readonly skipped: Set<string>;
   readonly dispatches: Map<string, DispatchRecord>;
-  readonly definitionRequests: Map<string, WaitRecord>;
+  readonly definitionRequests: Map<string, DefinitionRequestRecord>;
   /** Fallback triage hand-offs waiting for the agent to record an assignee. */
   readonly triageRequests: Map<string, TriageRequestRecord>;
   readonly verifications: Map<string, VerificationRecord>;
@@ -406,9 +430,10 @@ export function formatReadyAutoStartHeldEntry(columnTitle: string, reason: strin
 /**
  * Drop session records the board has since resolved or invalidated: a dispatch
  * or verification whose card was moved out of the recorded column (or deleted),
- * a definition request whose card vanished, got assigned, or is now defined
- * (the wait's success case, recorded in `definedThisRun`), and a triage request
- * whose card vanished.
+ * a definition request whose card vanished or is now defined (the wait's success
+ * case, recorded in `definedThisRun`), and a triage request whose card vanished.
+ * An assignee alone does not end a definition wait: the defining agent may save
+ * it before the Description and Acceptance criteria.
  *
  * When a dispatch is cleared because the card left its column, preserve a
  * `STATUS: BLOCKED` report from that hand-off by adding the card to `skipped`.
@@ -452,7 +477,7 @@ export function pruneLoopSession(state: BoardState, session: LoopSession): strin
       // in Ready and never advances past Ready or dispatches it.
       session.definedThisRun.add(cardId);
     }
-    if (!card || card.assignee !== undefined || !cardNeedsDefinition(card)) {
+    if (!card || !cardNeedsDefinition(card)) {
       session.definitionRequests.delete(cardId);
     }
   }
@@ -527,6 +552,10 @@ export function planLoopAction(
         continue;
       }
 
+      if (session.definitionRequests.has(card.id) && cardNeedsDefinition(card)) {
+        continue; // waiting for the agent to fill the card in, even if it is assigned already
+      }
+
       if (session.definedThisRun.has(card.id) && column.role === 'backlog') {
         // The loop just filled this card's definition in: place it at the end
         // of Ready, the column where defined cards wait to be pulled into
@@ -552,9 +581,6 @@ export function planLoopAction(
           continue;
         }
         if (cardNeedsDefinition(card)) {
-          if (session.definitionRequests.has(card.id)) {
-            continue; // waiting for the agent to fill the card in
-          }
           firstDefinition ??= { kind: 'request-definition', card };
         } else {
           firstTriage ??= { kind: 'triage', card };
@@ -752,6 +778,24 @@ export async function runBoardLoop(
   control: LoopControl,
   options: LoopOptions = {},
 ): Promise<LoopSummary> {
+  const assigneeDecisions = new Set<string>();
+  try {
+    return await runLoop(store, gateways, control, options, assigneeDecisions);
+  } finally {
+    // However the run ended, the store stops expecting assignees from it.
+    for (const cardId of assigneeDecisions) {
+      store.expectAssigneeDecision?.(cardId, false);
+    }
+  }
+}
+
+async function runLoop(
+  store: LoopStore,
+  gateways: LoopGateways,
+  control: LoopControl,
+  options: LoopOptions,
+  assigneeDecisions: Set<string>,
+): Promise<LoopSummary> {
   const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
   const now = options.now ?? Date.now;
   const report = options.onEvent ?? ((): void => undefined);
@@ -783,7 +827,17 @@ export async function runBoardLoop(
     cancelled: false,
   };
 
+  const expectAssigneeDecision = (cardId: string, expected: boolean): void => {
+    if (expected) {
+      assigneeDecisions.add(cardId);
+    } else if (!assigneeDecisions.delete(cardId)) {
+      return;
+    }
+    store.expectAssigneeDecision?.(cardId, expected);
+  };
+
   const markSkipped = (card: Card): void => {
+    expectAssigneeDecision(card.id, false);
     session.skipped.add(card.id);
     session.dispatches.delete(card.id);
     session.definitionRequests.delete(card.id);
@@ -805,11 +859,21 @@ export async function runBoardLoop(
         break;
       }
     }
-    const state = await store.reload();
+    let state = await store.reload();
+    const finishedDefinitions = [...session.definitionRequests].filter(([cardId]) => {
+      const card = findCard(state, cardId);
+      return card !== undefined && !cardNeedsDefinition(card);
+    });
     for (const cardId of pruneLoopSession(state, session)) {
       const skippedCard = findCard(state, cardId);
       if (skippedCard) {
         summary.skipped.push(skippedCard.title);
+      }
+    }
+    for (const [cardId, record] of finishedDefinitions) {
+      expectAssigneeDecision(cardId, false);
+      if (await recordDefinitionAssignees(state, cardId, record)) {
+        state = await store.reload();
       }
     }
 
@@ -834,7 +898,10 @@ export async function runBoardLoop(
       break; // nothing actionable and nothing in flight — the loop is done
     }
     if (waits.length === 0) {
-      const titles = [...inFlight.keys()].map((cardId) => `"${findCard(state, cardId)?.title ?? cardId}"`);
+      const titles = [...inFlight.keys()].map((cardId) => {
+        const runner = options.describeSlot?.(cardId);
+        return `"${findCard(state, cardId)?.title ?? cardId}"${runner ? ` (${runner})` : ''}`;
+      });
       report(appendNote(`Running ${inFlight.size} of ${slots} parallel slots: ${titles.join(', ')}`));
       await Promise.race([control.delay(pollIntervalMs), ...inFlight.values()]);
       continue;
@@ -865,6 +932,49 @@ export async function runBoardLoop(
 
   function appendNote(message: string): string {
     return options.concurrencyNote ? `${message}. ${options.concurrencyNote}` : message;
+  }
+
+  /**
+   * Account for the assignees a finished definition run chose, for the card and
+   * for any cards split from it. The agent's own Activity note is what tells its
+   * decision apart from an assignee a person set meanwhile, so an assignee with
+   * no note is respected and logged but never reported as triaged.
+   *
+   * @returns Whether an Activity entry was added.
+   */
+  async function recordDefinitionAssignees(
+    state: BoardState,
+    cardId: string,
+    record: DefinitionRequestRecord,
+  ): Promise<boolean> {
+    const card = findCard(state, cardId);
+    if (!card) {
+      return false;
+    }
+    const countTriaged = (triaged: Card): void => {
+      (triaged.assignee?.kind === 'ai' ? summary.triagedToAi : summary.triagedToHuman).push(triaged.title);
+    };
+    const appended = (card.activity ?? '').slice(record.activityBaseline ?? 0);
+    for (const candidate of state.columns.flatMap((column) => column.cards)) {
+      if (
+        record.knownCardIds !== undefined
+        && !record.knownCardIds.has(candidate.id)
+        && appended.includes(candidate.id)
+        && candidate.assignee !== undefined
+        && hasTriageDecisionEntry(candidate.activity ?? '')
+      ) {
+        countTriaged(candidate);
+      }
+    }
+    if (card.assignee === undefined) {
+      return false; // the separate triage step decides
+    }
+    if (hasTriageDecisionEntry(appended)) {
+      countTriaged(card);
+      return false;
+    }
+    await store.appendActivity(cardId, formatLoopDefinitionAssigneeEntry(card.assignee.kind));
+    return true;
   }
 
   /** Run one hand-off action in its own slot; the loop keeps planning meanwhile. */
@@ -920,8 +1030,16 @@ export async function runBoardLoop(
         return;
       }
       case 'complete': {
-        if (options.requireIndependentEvidence && !await hasCurrentOutcome(session.verifications.get(card.id))) {
+        const verification = session.verifications.get(card.id);
+        if (options.requireIndependentEvidence && !await hasCurrentOutcome(verification)) {
           await handVerificationToHuman(card, 'Independent verification is missing or stale; fresh checks or human review are required.');
+          return;
+        }
+        const followUps = verification ? readCardFollowUps(
+          card.activity ?? '', verification.activityBaseline, /^VERIFY:\s*PASS\b/i,
+        ) : [];
+        if (followUps.length > 0 && hasOpenChecklistItems(card)) {
+          await handVerificationToHuman(card, 'The verification report conflicts with unchecked acceptance criteria.');
           return;
         }
         report(`Completing verified card "${card.title}" in ${action.toColumn.title}`);
@@ -931,6 +1049,7 @@ export async function runBoardLoop(
           card.id,
           action.toColumn.id,
           insertIndexForColumnPlacement(action.toColumn.role, action.toColumn.cards.length),
+          followUps,
         );
         await store.appendActivity(card.id, formatLoopVerificationPassedEntry(action.toColumn.title));
         session.verifications.delete(card.id);
@@ -938,14 +1057,26 @@ export async function runBoardLoop(
         return;
       }
       case 'advance': {
-        if (options.requireIndependentEvidence && session.dispatches.has(card.id)
-          && !await hasCurrentOutcome(session.dispatches.get(card.id))) {
+        const dispatch = session.dispatches.get(card.id);
+        if (options.requireIndependentEvidence && dispatch && !await hasCurrentOutcome(dispatch)) {
           await handVerificationToHuman(card, 'Independent verification is missing or stale; fresh checks or human review are required.');
           session.dispatches.delete(card.id);
           return;
         }
+        const followUps = dispatch ? readCardFollowUps(
+          card.activity ?? '', dispatch.activityBaseline, /^STATUS:\s*DONE\b/i,
+        ) : [];
+        if (followUps.length > 0 && hasOpenChecklistItems(card)) {
+          await handVerificationToHuman(card, 'The completion report conflicts with unchecked acceptance criteria.');
+          markSkipped(card);
+          return;
+        }
+        if (dispatch && gateways.integrateCard && !await gateways.integrateCard(card)) {
+          markSkipped(card);
+          return;
+        }
         report(`Advancing "${card.title}" to ${action.toColumn.title}`);
-        if (session.dispatches.has(card.id)) {
+        if (dispatch) {
           // STATUS: DONE is the agent's explicit claim that every criterion is
           // met. Keep the card checklist consistent even if the agent omitted
           // the mechanical checkbox edits requested by the hand-off prompt.
@@ -957,7 +1088,10 @@ export async function runBoardLoop(
             await store.setAcceptanceCriteria(card.id, completedCriteria);
           }
         }
-        await store.moveCard(card.id, action.toColumn.id, action.toColumn.cards.length);
+        // When the loop runs verification, that handoff reviews the earlier
+        // proposals and reports only the ones still warranted after a pass.
+        await store.moveCard(card.id, action.toColumn.id, action.toColumn.cards.length,
+          options.verifyWithAi ? [] : followUps);
         await store.appendActivity(card.id, formatLoopAdvanceEntry(action.toColumn.title));
         session.dispatches.delete(card.id);
         summary.advanced.push(card.title);
@@ -1033,12 +1167,16 @@ export async function runBoardLoop(
       }
       case 'request-definition': {
         report(`Requesting a definition for "${card.title}"`);
+        const before = await store.reload();
+        const activityBaseline = (findCard(before, card.id)?.activity ?? card.activity ?? '').length;
+        const knownCardIds = new Set(before.columns.flatMap((column) => column.cards.map((known) => known.id)));
+        expectAssigneeDecision(card.id, true);
         const result = await gateways.requestDefinition(card);
         if (control.isCancelled()) {
           return;
         }
         if (handoffStarted(result)) {
-          session.definitionRequests.set(card.id, { requestedAt: now() });
+          session.definitionRequests.set(card.id, { requestedAt: now(), activityBaseline, knownCardIds });
           summary.definitionsRequested.push(card.title);
         } else {
           markSkipped(card);
@@ -1079,6 +1217,10 @@ export async function runBoardLoop(
     session.verifications.delete(card.id);
     summary.parked.push(card.title);
   }
+}
+
+function hasOpenChecklistItems(card: Card): boolean {
+  return checkAllAcceptanceCriteria(card.acceptanceCriteria) !== card.acceptanceCriteria;
 }
 
 function handoffStarted(result: LoopHandoffResult): boolean {
@@ -1132,16 +1274,13 @@ export function buildDoabilityPrompt(card: Card): string {
 export function buildTriagePrompt(card: Card, cardFilePath: string): string {
   return [
     'You are triaging a Methodology With No Name (MWNN) Kanban card.',
-    'Decide whether an AI coding agent working inside this repository could IMPLEMENT the card autonomously (writing code, files, tests, running commands).',
-    'Judge the implementation only. Every card is verified in the Verify column before Done, so a need for manual verification, testing sign-off, or review is NOT a reason to assign the card to a human.',
-    'Assign to human only when the implementation itself needs a person: product or design decisions the card leaves open, or manual/external steps an agent cannot perform (accounts, credentials, hardware, third-party approvals, physical actions). When genuinely unsure, prefer AI.',
+    ...TRIAGE_DECISION_RULES,
     '',
     `This card is stored as a markdown file at: ${cardFilePath}`,
     'Record your decision by editing that file:',
     '  - In the frontmatter, add (or replace) the assignee line with exactly `assignee: { kind: ai }` if an AI agent can do it, or `assignee: { kind: human }` if it needs a person.',
     '  - Append a short entry to the "## Activity" section explaining WHY you decided AI or Human, in this shape:',
-    '      ### <current ISO timestamp> - Triage decision',
-    '      <one or two sentences explaining the decision>',
+    ...TRIAGE_DECISION_ENTRY_SHAPE,
     '  - Do not change any other frontmatter, the title, or the other body sections.',
     '',
     `Title: ${card.title}`,
@@ -1245,6 +1384,14 @@ export function formatLoopTriageEntry(
   const lines = [`### ${timestamp.toISOString()} - AI loop triage`, explanation];
   lines.push(reason ? `Why: ${reason}` : 'No reason was recorded for this decision.');
   return lines.join('\n');
+}
+
+/** For an assignee that appeared during a definition run with no triage note. */
+export function formatLoopDefinitionAssigneeEntry(kind: Assignee['kind'], timestamp: Date = new Date()): string {
+  return [
+    `### ${timestamp.toISOString()} - AI loop kept this card's assignee`,
+    `The card was assigned to ${kind === 'ai' ? 'AI' : 'Human'} while it was being defined, with no triage reason recorded, so no separate triage was run.`,
+  ].join('\n');
 }
 
 /** What each pending-wait kind is waiting on, phrased for the progress line. */

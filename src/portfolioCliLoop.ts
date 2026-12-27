@@ -139,7 +139,9 @@ function createSession(deps: PortfolioCliLoopDeps, fallback: FallbackOptions, re
       const state = await store.reload();
       const session = sessionFor(project.projectId);
       pruneLoopSession(state, session);
-      const action = planLoopAction(state, { ...session, skipped: new Set([...session.skipped, ...(settledCards.get(project.projectId) ?? [])]) }, options);
+      // Cards the Pro dispatcher withholds are skipped for this selection only.
+      const excluded = project.excludeCardIds ?? [];
+      const action = planLoopAction(state, { ...session, skipped: new Set([...session.skipped, ...(settledCards.get(project.projectId) ?? []), ...excluded]) }, options);
       if (action) { return { kind: 'card', card: { cardId: action.card.id, cardTitle: action.card.title } }; }
       // The full-board planner above remains authoritative for runnability.
       // Distinguish remaining candidates from completed, human and settled work.
@@ -240,15 +242,15 @@ function createSession(deps: PortfolioCliLoopDeps, fallback: FallbackOptions, re
           decideDoability: async () => undefined, // CLI-only triage; never opens chat.
           requestDefinition: async (card) => {
             const settings = deps.definitionSettings();
-            const result = await handoff('definition', card, latest => buildCardDefinitionPrompt(latest, path, settings));
+            const result = await handoff('definition', card, latest => buildCardDefinitionPrompt(latest, path, settings, { decideAssignee: true }));
             // A pause holds advancement and definition follow-up too.
             await gate.waitWhilePaused();
             if (!stopped()) { await deps.finishDefinition(store, cardId, settings, result.started); }
             return result;
           },
           requestTriage: card => handoff('triage', card, latest => buildTriagePrompt(latest, path)),
-          dispatchCard: card => handoff('implementation', card, latest => buildCardHandoffPrompt(latest, path)),
-          verifyCard: card => handoff('verification', card, latest => buildCardVerificationPrompt(latest, path)),
+          dispatchCard: card => handoff('implementation', card, latest => buildCardHandoffPrompt(latest, path, true)),
+          verifyCard: card => handoff('verification', card, latest => buildCardVerificationPrompt(latest, path, true)),
         }, { isCancelled: stopped, delay: deps.delay, waitWhilePaused: () => gate.waitWhilePaused() }, {
           ...options, session, cardId,
           onEvent: (message) => { stage = 'advancement'; emit(message); },

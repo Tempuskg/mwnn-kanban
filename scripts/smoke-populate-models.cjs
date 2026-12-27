@@ -33,9 +33,10 @@ const {
   readAgentCliModelCatalog,
   readAgentCliThinkingLevelSuggestions,
 } = require('../dist-test/src/agentCliModels.js');
+const { AGENT_CLI_PROVIDER_IDS } = require('../dist-test/src/agentCliProviders.js');
 const { modelSuggestionsFor } = require('../media/board.js');
 
-/** Stands in for what the user already had in the chosen settings scope. */
+/** Stands in for what the user already had in User settings. */
 const EXISTING_MODELS = { codex: ['my-pinned-codex-model'] };
 const EXISTING_LEVELS = {};
 
@@ -58,7 +59,7 @@ async function main() {
     }
     assert.ok(discovery.models.values.length > 0, `${discovery.provider} must yield models.`);
   }
-  assert.equal(discoveries.length, 4, 'Every provider must be reported.');
+  assert.equal(discoveries.length, AGENT_CLI_PROVIDER_IDS.length, 'Every provider must be reported.');
   assert.ok(
     discoveries.some((discovery) => discovery.models.source === 'cli'),
     'At least one installed CLI must list its own models on this machine.',

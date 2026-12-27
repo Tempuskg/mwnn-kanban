@@ -147,6 +147,8 @@ interface AgentCliProviderSpec {
   readonly modelDiscoveryArgs?: readonly string[];
   readonly model?: AgentCliModelSpec;
   readonly thinking?: AgentCliThinkingSpec;
+  /** Repeatable flag granting write access to a folder outside the working directory; absent when none is needed. */
+  readonly writableDir?: { readonly flag: string; readonly insertAt?: number };
 }
 
 /**
@@ -175,13 +177,13 @@ interface AgentCliProviderSpec {
  *
  * The model a dispatch runs on — the model the card names for this provider,
  * else the stage's rule from `agentCliStageModels`, else the active provider's
- * workspace default from `agentCliModels` — is turned into its model argument here
+ * user default from `agentCliModels` — is turned into its model argument here
  * and nowhere else. The value is never validated against a list of model names
  * — each CLI owns its vocabulary and it changes faster than this extension
  * ships — and it is never interpolated into a command string: it is spliced in
  * as one further spawn argument, so spaces, quotes, and shell metacharacters
  * stay data. A card with no model, a stage with no rule, and a provider with no
- * configured workspace default produce exactly the argv below.
+ * configured user default produce exactly the argv below.
  *
  * The *thinking level* a dispatch runs at is resolved through the same layers
  * and spliced in the same way, from each provider's `thinking` spec. Codex
@@ -197,6 +199,8 @@ const PROVIDER_SPECS: Record<AgentCliExecutableProviderId, AgentCliProviderSpec>
     // The documented non-silent output includes the selected model; remove
     // `--silent` only for Usage Orchestrator attempts that need discovery.
     modelDiscoveryArgs: ['--allow-all-tools', '--no-ask-user'],
+    // `--allow-all-tools` does not cover paths outside the working directory.
+    writableDir: { flag: '--add-dir' },
     model: { flag: '--model' },
     thinking: { flag: '--effort' },
   },
@@ -206,6 +210,7 @@ const PROVIDER_SPECS: Record<AgentCliExecutableProviderId, AgentCliProviderSpec>
     // `--json` supplies this attempt's thread id; Codex's own rollout metadata
     // then supplies the model where the installed version records it.
     modelDiscoveryArgs: ['exec', '--json', '--sandbox', 'workspace-write', '-'],
+    writableDir: { flag: '--add-dir', insertAt: 1 },
     // After `exec`, and before the trailing `-` that names stdin as the prompt.
     model: { flag: '--model', insertAt: 1 },
     // Codex has no dedicated effort flag; the level is a config override, which
@@ -329,7 +334,7 @@ export interface AgentCliModelSelection {
 }
 
 export interface AgentCliModelResolutionOptions {
-  /** Workspace model lists; defaults to "nothing configured". */
+  /** User model lists; defaults to "nothing configured". */
   readonly catalog?: AgentCliModelCatalog;
   /**
    * The AI-loop stage being dispatched. Omitting it skips the stage layer
@@ -357,7 +362,7 @@ export interface AgentCliModelResolutionOptions {
  * `agentCliModels`; this only shapes the result for the command line. Returns
  * undefined when no layer names a usable model, which is what keeps an
  * unconfigured dispatch producing byte-identical arguments to the behavior
- * before per-card, per-stage, and workspace models existed.
+ * before per-card, per-stage, and user models existed.
  */
 export function resolveAgentCliModelSelection(
   provider: AgentCliProviderId,
@@ -418,7 +423,7 @@ export interface AgentCliThinkingSelection {
 }
 
 export interface AgentCliThinkingResolutionOptions {
-  /** Per-provider workspace defaults; defaults to "nothing configured". */
+  /** Per-provider user defaults; defaults to "nothing configured". */
   readonly thinkingLevels?: AgentCliThinkingLevelDefaults;
   /**
    * The AI-loop stage being dispatched. Omitting it skips the stage layer
@@ -496,7 +501,7 @@ export function resolveAgentCliThinkingSelection(
 /**
  * ` for the definition stage`, but only for a stage-sourced model: naming the
  * stage is what points the user at the right key in the settings object, and it
- * would be noise on a card or workspace model that applies to every stage.
+ * would be noise on a card or user model that applies to every stage.
  */
 function describeStageSuffix(
   source: AgentCliModelSource,
@@ -969,8 +974,13 @@ export function buildAgentCliInvocation(
   modelSelection?: AgentCliModelSelection,
   thinkingSelection?: AgentCliThinkingSelection,
   modelDiscovery = false,
+  writableDirs: readonly string[] = [],
 ): AgentCliInvocation {
   const args = providerArgs(target.provider, modelSelection, thinkingSelection, modelDiscovery);
+  const writableDir = providerSpec(target.provider).writableDir;
+  if (writableDir) {
+    args.splice(writableDir.insertAt ?? args.length, 0, ...writableDirs.flatMap((dir) => [writableDir.flag, dir]));
+  }
   const invocation: AgentCliInvocation = {
     provider: target.provider,
     label: target.label,
@@ -999,6 +1009,8 @@ export interface PrepareAgentCliInvocationOptions {
   readonly modelSelection?: AgentCliModelSelection;
   /** Already-resolved thinking level; omitted when no layer named one. */
   readonly thinkingSelection?: AgentCliThinkingSelection;
+  /** Absolute folders outside `cwd` the agent must be able to write. */
+  readonly writableDirs?: readonly string[];
 }
 
 /**
@@ -1019,6 +1031,7 @@ export async function prepareAgentCliInvocation(
     options.modelSelection,
     options.thinkingSelection,
     options.modelDiscovery,
+    options.writableDirs,
   );
   // cursor-other shares Cursor Agent CLI's executable and Windows shim quirks.
   if (agentCliExecutableProvider(target.provider) !== 'cursor') {
@@ -1420,7 +1433,15 @@ export interface AgentCliCardHandoff {
   readonly target: AgentCliTarget;
   readonly cardId: string;
   readonly prompt: string;
+  /** The main workspace: owns the board, its settings and the launch budget. */
   readonly cwd: string;
+  /**
+   * Where the agent works and its checks run, when that is not `cwd`: the
+   * card's own git worktree. The verification profile still comes from `cwd`.
+   */
+  readonly agentCwd?: string;
+  /** Absolute folders outside `agentCwd` the agent must write, e.g. the main board folder. */
+  readonly agentWritableDirs?: readonly string[];
   readonly store: AgentCliHandoffStore;
   readonly signal: AbortSignal;
   /**
@@ -1429,7 +1450,7 @@ export interface AgentCliCardHandoff {
    */
   readonly launchScope?: AgentCliLaunchScope;
   /**
-   * Workspace model lists, already validated. Omitted means "nothing
+   * User model lists, already validated. Omitted means "nothing
    * configured", so the card's own model is the only one that can apply.
    */
   readonly modelCatalog?: AgentCliModelCatalog;
@@ -1445,7 +1466,7 @@ export interface AgentCliCardHandoff {
    */
   readonly escalatedModel?: string;
   /**
-   * Per-provider workspace default thinking levels, already validated. Omitted
+   * Per-provider user default thinking levels, already validated. Omitted
    * means "nothing configured", so the card's own level is the only one that
    * can apply.
    */
@@ -1512,7 +1533,7 @@ export interface AgentCliCardHandoffResult {
   readonly creditExhaustion?: CreditExhaustionSignal;
   /**
    * How the resolved model — the model the card names for this provider, else
-   * this stage's rule, else the provider's workspace default — was handled for this
+   * this stage's rule, else the provider's user default — was handled for this
    * dispatch. Absent when none named one. Callers surface `applied: false` so a
    * model that could not be honored is never dropped silently.
    */
@@ -1530,6 +1551,14 @@ export interface AgentCliCardHandoffResult {
   readonly actualModelUnavailableReason?: string;
 }
 
+/** Why the Usage Orchestrator put this attempt on this CLI, for the card's start entry. */
+export interface AgentCliOrchestratorChoice {
+  /** One short phrase; the full wording goes to the output channel. */
+  readonly reason: string;
+  /** Called once the choice is on the card, in a start entry or a not-started entry. */
+  readonly onRecorded?: () => void;
+}
+
 export interface AgentCliCardHandoffOptions {
   readonly boardFolder?: string;
   /** Host-owned independent checker; injection is for adapters/tests, never agent text. */
@@ -1542,6 +1571,8 @@ export interface AgentCliCardHandoffOptions {
   readonly launchGate?: AgentCliLaunchGate;
   /** True only when the Usage Orchestrator selected this attempt's CLI. */
   readonly orchestrated?: boolean;
+  /** Why that CLI was chosen. Recorded on the card even when the CLI never starts. */
+  readonly orchestratorChoice?: AgentCliOrchestratorChoice;
   /** Ignore the card's preferred model and resolve from stage/workspace settings. */
   readonly ignoreCardPreferredModel?: boolean;
   /** Forwarded to the process runner so callers can surface live CLI output. */
@@ -1550,7 +1581,7 @@ export interface AgentCliCardHandoffOptions {
   /**
    * Shared by every hand-off in one working tree: the agent process holds it
    * shared, independent checks hold it exclusively. Defaults to the
-   * process-wide lock for `cwd`.
+   * process-wide lock for the agent's working directory.
    */
   readonly workspaceLock?: WorkspaceAccessLock;
 }
@@ -1572,6 +1603,46 @@ export async function runAgentCliCardHandoff(
   handoff: AgentCliCardHandoff,
   options: AgentCliCardHandoffOptions = {},
 ): Promise<AgentCliCardHandoffResult> {
+  const choice = options.orchestratorChoice;
+  let recorded = choice === undefined;
+  const markRecorded = (): void => {
+    if (!recorded) {
+      recorded = true;
+      choice?.onRecorded?.();
+    }
+  };
+  const recordNotStarted = async (why: string): Promise<void> => {
+    if (choice === undefined || recorded) {
+      return;
+    }
+    await appendIfCardExists(handoff.store, handoff.cardId, formatOrchestratorNotStartedEntry(
+      handoff.target.label, handoff.kind, choice.reason, why, (options.now ?? (() => new Date()))()));
+    markRecorded();
+  };
+  let result: AgentCliCardHandoffResult;
+  try {
+    result = await dispatchAgentCliCard(handoff, options, { markRecorded, recordNotStarted });
+  } catch (error) {
+    // The original error matters more than a failed attempt to record the choice.
+    await recordNotStarted(error instanceof Error ? error.message : String(error)).catch(() => undefined);
+    throw error;
+  }
+  await recordNotStarted(result.reason ?? 'the run was stopped first.');
+  return result;
+}
+
+/** How a dispatch reports that the orchestrator's choice reached the card. */
+interface OrchestratorChoiceRecorder {
+  readonly markRecorded: () => void;
+  /** No-op once the choice is on the card, or when nothing was chosen. */
+  readonly recordNotStarted: (why: string) => Promise<void>;
+}
+
+async function dispatchAgentCliCard(
+  handoff: AgentCliCardHandoff,
+  options: AgentCliCardHandoffOptions,
+  choiceRecorder: OrchestratorChoiceRecorder,
+): Promise<AgentCliCardHandoffResult> {
   if (
     options.allowedProviders !== undefined
     && !isAgentCliProviderAllowed(handoff.target.provider, options.allowedProviders)
@@ -1586,7 +1657,8 @@ export async function runAgentCliCardHandoff(
   }
   const runProcess = options.runProcess ?? runAgentCliProcess;
   const now = options.now ?? (() => new Date());
-  const workspaceLock = options.workspaceLock ?? workspaceAccessLockFor(handoff.cwd);
+  const agentCwd = handoff.agentCwd ?? handoff.cwd;
+  const workspaceLock = options.workspaceLock ?? workspaceAccessLockFor(agentCwd);
   const before = findCard(await handoff.store.reload(), handoff.cardId);
   if (!before) {
     return {
@@ -1603,7 +1675,7 @@ export async function runAgentCliCardHandoff(
 
   const outcomeSession = handoff.kind === 'implementation' || handoff.kind === 'verification'
     ? await (options.outcomeEvidenceFactory ?? defaultOutcomeEvidenceFactory(runIndependentEvidenceCommand))({
-        cwd: handoff.cwd, card: before, prompt: handoff.prompt, stage: handoff.kind,
+        cwd: agentCwd, ...(handoff.agentCwd !== undefined ? { profileRoot: handoff.cwd } : {}), card: before, prompt: handoff.prompt, stage: handoff.kind,
         ...(options.boardFolder !== undefined ? { boardFolder: options.boardFolder } : {}),
         signal: handoff.signal,
         reloadCard: async () => findCard(await handoff.store.reload(), handoff.cardId),
@@ -1615,13 +1687,14 @@ export async function runAgentCliCardHandoff(
   }
   if (outcomeSession && (handoff.kind === 'implementation' || handoff.kind === 'verification')
     && isStuckOnVerificationProfile(before, handoff.kind, requirementsDigest(before))) {
+    await choiceRecorder.recordNotStarted('the last run already reported completion, so only its independent checks are repeated.');
     return recheckStuckOutcome(handoff, handoff.kind, outcomeSession, now, workspaceLock);
   }
   // Resolved per dispatch from the card as it is on disk right now, against the
   // provider running *this* attempt, and for *this* handoff's stage. A model
   // edited mid-run is picked up by the next stage, each stage of one loop run
   // picks up its own rule, and a provider the credit fallback swapped in
-  // resolves against its own flags and its own workspace default rather than
+  // resolves against its own flags and its own user default rather than
   // inheriting the exhausted CLI's.
   const modelSelection = resolveAgentCliModelSelection(
     handoff.target.provider,
@@ -1679,8 +1752,9 @@ export async function runAgentCliCardHandoff(
       await appendIfCardExists(
         handoff.store,
         handoff.cardId,
-        formatAgentCliLaunchRefusedEntry(handoff.target.label, handoff.kind, admission.reason, now()),
+        formatAgentCliLaunchRefusedEntry(handoff.target.label, handoff.kind, admission.reason, now(), options.orchestratorChoice?.reason),
       );
+      choiceRecorder.markRecorded();
       return withModel({
         completed: false,
         cancelled: false,
@@ -1704,13 +1778,12 @@ export async function runAgentCliCardHandoff(
     ? createAgentCliDispatchAttemptId(startedAt)
     : undefined;
   const startEntry = attemptId !== undefined
-    ? formatAgentCliOrchestratedAttemptStartEntry(
+    ? formatAgentCliOrchestratedCardStartEntry(
         attemptId,
-        handoff.cardId,
-        before.title,
         handoff.target.label,
         handoff.kind,
         startedAt,
+        options.orchestratorChoice?.reason,
         modelSelection,
         thinkingSelection,
       )
@@ -1726,8 +1799,18 @@ export async function runAgentCliCardHandoff(
     handoff.cardId,
     startEntry,
   );
+  choiceRecorder.markRecorded();
   if (attemptId !== undefined) {
-    publishOrchestratorReport(options.observer, startEntry);
+    publishOutputReport(options.observer, formatAgentCliOrchestratedAttemptStartEntry(
+      attemptId,
+      handoff.cardId,
+      before.title,
+      handoff.target.label,
+      handoff.kind,
+      startedAt,
+      modelSelection,
+      thinkingSelection,
+    ));
   }
   const afterStart = findCard(await handoff.store.reload(), handoff.cardId);
   const activityBaseline = (afterStart?.activity ?? before.activity ?? '').length;
@@ -1746,24 +1829,22 @@ export async function runAgentCliCardHandoff(
       // The pill is observational and must not affect a dispatch.
     }
   };
-  let reportQueue = Promise.resolve();
-  const queueModelReport = (entry: string): void => {
-    publishOrchestratorReport(options.observer, entry);
-    reportQueue = reportQueue
-      .then(() => appendIfCardExists(handoff.store, handoff.cardId, entry))
-      .catch(() => undefined);
-  };
+  /** Every distinct model this attempt reported, in order. */
+  const observedModels: string[] = [];
   const discovery: AgentCliModelDiscoverySession | undefined = attemptId === undefined
     ? undefined
     : createAgentCliModelDiscovery(handoff.target.provider, {
-        cwd: handoff.cwd,
+        cwd: agentCwd,
         signal: handoff.signal,
         onEvidence: (evidence) => {
           const actual = nonBlank(evidence.model);
           if (actual !== undefined) {
             publishModelStatus(actual);
+            if (!observedModels.some((model) => isSameModelName(model, actual))) {
+              observedModels.push(actual);
+            }
           }
-          queueModelReport(formatAgentCliActualModelEntry(
+          publishOutputReport(options.observer, formatAgentCliActualModelEntry(
             attemptId,
             handoff.cardId,
             handoff.target.label,
@@ -1780,8 +1861,11 @@ export async function runAgentCliCardHandoff(
       return undefined;
     }
     const outcome = await discovery.finish(processEnd);
+    // The channel gets every report. The card gets at most one line per attempt,
+    // and only when it says something the start entry did not.
+    let cardEntry: string | undefined;
     if (outcome.kind === 'unavailable') {
-      queueModelReport(formatAgentCliActualModelUnavailableEntry(
+      publishOutputReport(options.observer, formatAgentCliActualModelUnavailableEntry(
         attemptId,
         handoff.cardId,
         handoff.target.label,
@@ -1789,13 +1873,19 @@ export async function runAgentCliCardHandoff(
         outcome.reason,
         now(),
       ));
+      cardEntry = formatAgentCliCardModelUnconfirmedEntry(outcome.reason, now());
+    } else if (observedModels.some((model) => requestedModel === undefined || !isSameModelName(model, requestedModel))) {
+      cardEntry = formatAgentCliCardModelEntry(observedModels, requestedModel, now());
     }
-    await reportQueue;
+    if (cardEntry !== undefined) {
+      await appendIfCardExists(handoff.store, handoff.cardId, cardEntry).catch(() => undefined);
+    }
     return outcome;
   };
   let prepared: Awaited<ReturnType<typeof prepareAgentCliInvocation>>;
   try {
-    prepared = await prepareAgentCliInvocation(handoff.target, handoff.prompt, handoff.cwd, {
+    prepared = await prepareAgentCliInvocation(handoff.target, handoff.prompt, agentCwd, {
+      ...(handoff.agentWritableDirs !== undefined ? { writableDirs: handoff.agentWritableDirs } : {}),
       ...(options.platform !== undefined ? { platform: options.platform } : {}),
       ...(options.orchestrated ? { modelDiscovery: true } : {}),
       ...(modelSelection !== undefined ? { modelSelection } : {}),
@@ -1982,7 +2072,8 @@ export async function runAgentCliCardHandoff(
     || (handoff.kind === 'verification'
       && parseVerificationVerdict(after.activity ?? '', activityBaseline)?.kind === 'pass');
   if (requestsAcceptance) {
-    await handoff.store.appendActivity(handoff.cardId,
+    // Channel only: the receipt or failure entry that follows is the card's record.
+    publishOutputReport(options.observer,
       `### ${now().toISOString()} - MWNN independent verification started`);
     const outcome = outcomeSession
       ? await verifyExclusively(handoff, outcomeSession, workspaceLock, now)
@@ -2467,6 +2558,7 @@ function createAgentCliDispatchAttemptId(timestamp: Date): string {
   return `dispatch-${timestamp.getTime().toString(36)}-${agentCliDispatchAttemptSequence.toString(36)}`;
 }
 
+/** Full start details for the output channel; the card gets the short form below. */
 export function formatAgentCliOrchestratedAttemptStartEntry(
   attemptId: string,
   cardId: string,
@@ -2528,7 +2620,85 @@ export function formatAgentCliActualModelUnavailableEntry(
   ].join('\n'));
 }
 
-function publishOrchestratorReport(
+/** Models match only by name; an alias that resolved to a concrete model is news. */
+function isSameModelName(left: string, right: string): boolean {
+  return left.trim().toLowerCase() === right.trim().toLowerCase();
+}
+
+/** Keep CLI-supplied text on one line so it can never form a heading or marker. */
+function singleLine(value: string): string {
+  return value.replace(/\s+/g, ' ').trim();
+}
+
+const SHORT_SELECTION_SOURCES: Record<AgentCliModelSource, string> = {
+  card: 'card',
+  'stage-rule': 'stage rule',
+  escalation: 'escalation',
+  'workspace-default': 'user default',
+};
+
+function describeSelectionBriefly(
+  selection: AgentCliModelSelection | AgentCliThinkingSelection | undefined,
+): string {
+  if (selection === undefined) {
+    return 'CLI default';
+  }
+  const requested = `${JSON.stringify(selection.requested)} (${SHORT_SELECTION_SOURCES[selection.source]})`;
+  return selection.applied ? requested : `CLI default; ${requested} was not applied`;
+}
+
+/**
+ * The one entry an orchestrated attempt writes to the card when it starts. The
+ * heading and `Stage:` text are what `outcomeRecheck` recognizes a run by.
+ */
+export function formatAgentCliOrchestratedCardStartEntry(
+  attemptId: string,
+  providerLabel: string,
+  kind: AgentCliHandoffKind,
+  timestamp: Date,
+  choiceReason?: string,
+  modelSelection?: AgentCliModelSelection,
+  thinkingSelection?: AgentCliThinkingSelection,
+): string {
+  return redactSecrets([
+    `### ${timestamp.toISOString()} - Usage Orchestrator dispatch ${attemptId} started`,
+    `Stage: ${kind}. CLI: ${providerLabel}${choiceReason !== undefined ? ` (${singleLine(choiceReason)})` : ''}.`,
+    `Model: ${describeSelectionBriefly(modelSelection)}. Thinking level: ${describeSelectionBriefly(thinkingSelection)}.`,
+  ].join('\n'));
+}
+
+/** Written instead of a start entry when a chosen CLI was never launched. */
+export function formatOrchestratorNotStartedEntry(
+  providerLabel: string,
+  kind: AgentCliHandoffKind,
+  choiceReason: string,
+  why: string,
+  timestamp: Date = new Date(),
+): string {
+  return redactSecrets([
+    `### ${timestamp.toISOString()} - Usage Orchestrator chose ${providerLabel}, but it was not started`,
+    `Stage: ${kind}. Chosen: ${singleLine(choiceReason)}. Not started: ${singleLine(why)}`,
+  ].join('\n'));
+}
+
+/** One line naming what the CLI actually ran, when that differs from the request. */
+export function formatAgentCliCardModelEntry(
+  models: readonly string[],
+  requestedModel: string | undefined,
+  timestamp: Date = new Date(),
+): string {
+  const requested = requestedModel === undefined ? 'none requested' : `requested ${JSON.stringify(requestedModel)}`;
+  return redactSecrets(
+    `### ${timestamp.toISOString()} - Actual model: ${models.map((model) => JSON.stringify(model)).join(', then ')} (${requested})`,
+  );
+}
+
+export function formatAgentCliCardModelUnconfirmedEntry(reason: string, timestamp: Date = new Date()): string {
+  return redactSecrets(`### ${timestamp.toISOString()} - Model not confirmed: ${singleLine(reason)}`);
+}
+
+/** Send one report to the output channel only. */
+function publishOutputReport(
   observer: AgentCliProcessObserver | undefined,
   entry: string,
 ): void {
@@ -2589,9 +2759,11 @@ export function formatAgentCliLaunchRefusedEntry(
   kind: AgentCliHandoffKind,
   reason: string,
   timestamp: Date = new Date(),
+  choiceReason?: string,
 ): string {
   return [
     `### ${timestamp.toISOString()} - ${providerLabel} ${kind} launch refused`,
+    ...(choiceReason !== undefined ? [`Chosen by the Usage Orchestrator: ${singleLine(choiceReason)}.`] : []),
     `${reason} No CLI was started and the card was not advanced; a person must review before this stage runs again.`,
   ].join('\n');
 }

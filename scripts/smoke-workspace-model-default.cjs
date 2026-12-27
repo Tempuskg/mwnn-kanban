@@ -1,5 +1,5 @@
 /**
- * Workspace default model smoke test, with simulated CLI results.
+ * User default model smoke test, with simulated CLI results.
  *
  * Runs the real board store over a throwaway workspace on the real filesystem
  * and the real CLI handoff with the CLI process itself replaced. No agent CLI is
@@ -7,8 +7,9 @@
  *
  * Verifies the parts of the feature a script can reach:
  *   1. `mwnn-kanban.agentCliModels` is declared the way the settings UI needs it
- *      - an empty default, the same configuration scope as the other AI-loop
- *        settings, and a description for every supported provider.
+ *      - an empty default, `resource` scope, a description that says the lists are
+ *        per user, and a description for every supported provider. Workspace
+ *        values are ignored.
  *   2. The resolution order holds against a settings-shaped value: the card's
  *      own model wins, the active provider's first configured entry supplies the
  *      model when the card names none, another provider's entry is ignored, and
@@ -35,23 +36,35 @@ const {
   defaultAgentCliModel,
   readAgentCliModelCatalog,
 } = require('../dist-test/src/agentCliModels.js');
+const { readUserAgentCliList } = require('../dist-test/src/agentCliUserLists.js');
 const { buildCardHandoffPrompt } = require('../dist-test/src/aiCards.js');
 const { createBoardStore } = require('../dist-test/src/boardStore.js');
+const { fakeOutcomeEvidence } = require('../dist-test/test/helpers/fakeOutcomeEvidence.js');
 const packageJson = require('../package.json');
 
 const SETTING = 'mwnn-kanban.agentCliModels';
-const CARD_MODEL = 'claude-opus-5';
+/** Cursor Agent CLI only accepts models from its Auto pool, so it gets its own. */
+const CARD_MODELS = {
+  copilot: 'claude-opus-5',
+  codex: 'claude-opus-5',
+  'claude-code': 'claude-opus-5',
+  cursor: 'composer-2',
+  'cursor-other': 'claude-opus-5',
+};
 const DEFAULTS = {
   copilot: ['gpt-5', 'claude-sonnet-5'],
   codex: ['gpt-5-codex'],
   'claude-code': ['claude-sonnet-5', 'claude-opus-5'],
   cursor: ['auto'],
+  'cursor-other': ['claude-sonnet-5'],
 };
 const BASELINE_ARGS = {
   copilot: ['--allow-all-tools', '--no-ask-user', '--silent'],
   codex: ['exec', '--sandbox', 'workspace-write', '-'],
   'claude-code': ['-p', '--permission-mode', 'bypassPermissions', '--output-format', 'text'],
-  cursor: ['-p', '--force', '--output-format', 'text'],
+  // Cursor Agent CLI always names a model: unconfigured, it stays on Auto.
+  cursor: ['-p', '--force', '--output-format', 'stream-json', '--stream-partial-output', '--model', 'auto'],
+  'cursor-other': ['-p', '--force', '--output-format', 'stream-json', '--stream-partial-output'],
 };
 
 void main().catch((error) => {
@@ -76,22 +89,24 @@ async function main() {
       throw new Error('Smoke board has no In Progress column.');
     }
 
-    await store.addCard(inProgress.id, 'Workspace default model smoke');
+    await store.addCard(inProgress.id, 'User default model smoke');
     const card = store
       .getState()
       .columns.flatMap((column) => column.cards)
-      .find((candidate) => candidate.title === 'Workspace default model smoke');
+      .find((candidate) => candidate.title === 'User default model smoke');
     if (!card) {
       throw new Error('Smoke card was not created.');
     }
-    await store.setDescription(card.id, 'Run this card on the workspace default model.');
+    await store.setDescription(card.id, 'Run this card on the user default model.');
     await store.setAcceptanceCriteria(card.id, '- [ ] The dispatch uses the resolved model');
     await store.setAssignee(card.id, { kind: 'ai' });
     const cardFile = path.join(workspaceRoot, boardFolder, 'cards', `${card.id}.md`);
 
     // The value a user would have in settings.json, read through the real
     // validator exactly as the extension host reads it.
-    const catalog = readAgentCliModelCatalog(DEFAULTS);
+    const catalog = readAgentCliModelCatalog(readUserAgentCliList({
+      inspect: () => ({ defaultValue: {}, globalValue: DEFAULTS, workspaceValue: { codex: ['ignored'] } }),
+    }, 'agentCliModels'));
 
     // 1. No card model: each provider runs on its own first configured entry.
     for (const provider of AGENT_CLI_PROVIDER_IDS) {
@@ -120,27 +135,27 @@ async function main() {
     // The default stays a default: the card file gained no preferredModel key.
     assert.ok(
       !(await fs.readFile(cardFile, 'utf8')).includes('preferredModel'),
-      'A workspace default must never be written back into the card file.',
+      'A user default must never be written back into the card file.',
     );
 
     // 2. The model the card names for a provider wins over that provider's
-    // workspace default, and only for the provider it names.
+    // user default, and only for the provider it names.
     for (const provider of AGENT_CLI_PROVIDER_IDS) {
-      await store.setPreferredModel(card.id, provider, CARD_MODEL);
+      await store.setPreferredModel(card.id, provider, CARD_MODELS[provider]);
       const invocation = await dispatch(store, card.id, provider, catalog);
       const flagIndex = invocation.args.indexOf('--model');
       assert.equal(
         invocation.args[flagIndex + 1],
-        CARD_MODEL,
-        `${provider} used the workspace default instead of the card's own model.`,
+        CARD_MODELS[provider],
+        `${provider} used the user default instead of the card's own model.`,
       );
       await store.setPreferredModel(card.id, provider, undefined);
-      // With that entry cleared, the provider is back on its workspace default.
+      // With that entry cleared, the provider is back on its user default.
       const afterClear = await dispatch(store, card.id, provider, catalog);
       assert.equal(
         afterClear.args[afterClear.args.indexOf('--model') + 1],
         DEFAULTS[provider][0],
-        `${provider} must fall back to its workspace default once the card entry is cleared.`,
+        `${provider} must fall back to its user default once the card entry is cleared.`,
       );
     }
 
@@ -163,7 +178,7 @@ async function main() {
       );
     }
 
-    console.log('Workspace default model smoke test passed.');
+    console.log('User default model smoke test passed.');
   } finally {
     await fs.rm(workspaceRoot, { recursive: true, force: true });
   }
@@ -176,15 +191,14 @@ function checkSettingDeclaration() {
   assert.ok(declared, `${SETTING} is not declared in package.json.`);
   assert.equal(declared.type, 'object', `${SETTING} must be a per-provider object.`);
   assert.deepEqual(declared.default, {}, `${SETTING} must default to empty.`);
-  assert.equal(
-    declared.scope,
-    properties['mwnn-kanban.aiLoopCliFallbackOrder'].scope,
-    `${SETTING} must use the same configuration scope as the other AI-loop settings.`,
-  );
+  // Per user is enforced in code. Under `application` scope VS Code hides old
+  // Workspace values from inspect(), which the one-time merge offer reads.
+  assert.equal(declared.scope, 'resource', `${SETTING} must stay readable per project for the merge offer.`);
   assert.ok(
     typeof declared.markdownDescription === 'string' && declared.markdownDescription.length > 0,
     `${SETTING} needs a description for the settings UI.`,
   );
+  assert.match(declared.markdownDescription, /per user/, `${SETTING} must say it is per user.`);
   for (const provider of AGENT_CLI_PROVIDER_IDS) {
     const entry = declared.properties[provider];
     assert.ok(entry, `${SETTING} is missing the ${provider} key.`);
@@ -217,6 +231,8 @@ async function dispatch(store, cardId, provider, modelCatalog) {
       // Cursor's Windows prompt-file launch would otherwise change the argv
       // under test; the pointer path has its own coverage in the unit tests.
       platform: 'linux',
+      // A DONE status would otherwise launch this repository's real checks.
+      outcomeEvidenceFactory: fakeOutcomeEvidence,
       runProcess: async (invocation) => {
         captured = invocation;
         await store.appendActivity(cardId, 'STATUS: DONE');

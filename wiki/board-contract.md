@@ -2,7 +2,7 @@
 title: "Board & Card-File Contract"
 type: concept
 created: 2026-12-11
-updated: 2026-12-11
+updated: 2026-12-26
 sources:
   - AGENTS.md
   - src/serialization.ts
@@ -43,6 +43,8 @@ Agents and direct editors should always write the canonical format (`column:`, `
 Tolerance is a safety net, not an alternative format to author. The next time the extension saves the card, it writes the canonical form.
 
 ## Repairing Unreadable Card Files
+
+While the AI loop waits for a definition run, an unrecognized `assignee` on that card, or on a card added since, is removed on reload and noted in Activity, so the loop can triage the card (`dropUnrecognizedAssignee`).
 
 When a card file in `cards/` still fails to parse, the extension's warning offers **Repair** (`src/cardRepair.ts` -> `repairUnreadableCards`, backed by `repairCardText` in `src/serialization.ts`) and **Open File**.
 

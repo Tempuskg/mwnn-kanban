@@ -25,6 +25,7 @@ const {
 const { buildCardHandoffPrompt } = require('../dist-test/src/aiCards.js');
 const { runBoardLoop } = require('../dist-test/src/boardLoop.js');
 const { createBoardStore } = require('../dist-test/src/boardStore.js');
+const { fakeOutcomeEvidence } = require('../dist-test/test/helpers/fakeOutcomeEvidence.js');
 
 const NEWLINE = String.fromCharCode(10);
 const PRIMARY = 'codex';
@@ -98,6 +99,8 @@ async function main() {
       runHandoff: (handoff, options) =>
         runAgentCliCardHandoff(handoff, {
           ...options,
+          // A DONE status would otherwise launch this repository's real checks.
+          outcomeEvidenceFactory: fakeOutcomeEvidence,
           runProcess: async (invocation) => {
             dispatched.push(invocation.provider);
             promptsByProvider.set(invocation.provider, invocation.stdin);

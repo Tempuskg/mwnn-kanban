@@ -606,6 +606,60 @@ suite('agent CLI card handoff evidence', () => {
     assert.equal(board.card(initial.cardId).activity, undefined);
   });
 
+  test('a worktree run launches and checks in the worktree while board, profile and budget stay on the main root', async () => {
+    const initial = boardWithCard();
+    const board = fakeStore(initial.state);
+    const main = path.resolve('/main');
+    const worktree = path.resolve('/main/.git/mwnn-worktrees/card');
+    const boardDir = path.join(main, '.mwnn');
+    const reservedRoots: string[] = [];
+    const evidenceRoots: unknown[] = [];
+    let launched = 0;
+    const result = await runAgentCliCardHandoff(
+      {
+        kind: 'implementation', target: target('codex'), cardId: initial.cardId, prompt: 'Do the work',
+        cwd: main, agentCwd: worktree, agentWritableDirs: [boardDir],
+        store: board.store, signal: new AbortController().signal,
+      },
+      {
+        ...handoffOptions(async (invocation) => {
+          launched += 1;
+          assert.equal(invocation.cwd, worktree);
+          assert.deepEqual(invocation.args.slice(0, 3), ['exec', '--add-dir', boardDir]);
+          assert.equal(invocation.args.at(-1), '-');
+          board.mutate((current) => appendActivity(current, initial.cardId, 'STATUS: DONE'));
+          return successfulProcess();
+        }),
+        outcomeEvidenceFactory: async (input) => {
+          evidenceRoots.push([input.cwd, input.profileRoot]);
+          return fakeOutcomeEvidence(input);
+        },
+        launchGate: {
+          reserve: async (request) => {
+            reservedRoots.push(request.root);
+            return { allowed: true, reservationId: 'r-1' };
+          },
+          settle: async () => undefined,
+        },
+      },
+    );
+    assert.equal(result.completed, true, result.reason);
+    assert.equal(launched, 1);
+    assert.deepEqual(evidenceRoots, [[worktree, main]]);
+    assert.deepEqual(reservedRoots, [main]);
+    assert.match(board.card(initial.cardId).activity ?? '', /STATUS: DONE/);
+  });
+
+  test('writable folders reach only the CLIs that restrict writes to the working directory', () => {
+    const dir = path.resolve('/main/.mwnn');
+    const argsFor = (provider: AgentCliProviderId): readonly string[] =>
+      buildAgentCliInvocation(target(provider), 'p', '/w', undefined, undefined, false, [dir]).args;
+    assert.deepEqual(argsFor('copilot').slice(-2), ['--add-dir', dir]);
+    assert.deepEqual(argsFor('codex').slice(0, 3), ['exec', '--add-dir', dir]);
+    assert.equal(argsFor('claude-code').includes(dir), false);
+    assert.equal(argsFor('cursor').includes(dir), false);
+  });
+
   test('a refused launch reservation starts no process and records the refusal', async () => {
     const initial = boardWithCard();
     const board = fakeStore(initial.state);
@@ -1251,7 +1305,7 @@ suite('agent CLI prompt delivery over stdin', () => {
 });
 
 suite('orchestrated dispatch model reporting', () => {
-  test('records the same attempt and observed default model in Activity and CLI output without changing completion', async () => {
+  test('records the attempt briefly in Activity and in full in CLI output without changing completion', async () => {
     const { state, cardId } = boardWithCard();
     const board = fakeStore(state);
     const output: string[] = [];
@@ -1298,8 +1352,10 @@ suite('orchestrated dispatch model reporting', () => {
     assert.match(startReport ?? '', /Stage: implementation/);
     assert.match(startReport ?? '', /Requested model: none \(source: CLI default; no model argument was supplied\)/);
     assert.ok(modelReport);
-    assert.ok(activity.includes(startReport?.trimEnd() ?? ''));
-    assert.ok(activity.includes(modelReport?.trimEnd() ?? ''));
+    const attemptId = /dispatch-[-a-z0-9]+/.exec(startReport ?? '')?.[0] ?? 'missing';
+    assert.ok(activity.includes(`Usage Orchestrator dispatch ${attemptId} started`));
+    assert.match(activity, /Stage: implementation\. CLI: GitHub Copilot CLI\.\nModel: CLI default\. Thinking level: CLI default\./);
+    assert.match(activity, /Actual model: "Copilot Default Model" \(none requested\)/);
     assert.match(modelReport ?? '', /attempt: dispatch-/);
   });
 
@@ -1330,7 +1386,7 @@ suite('orchestrated dispatch model reporting', () => {
     const cases: readonly [AgentCliModelSelection['source'], string][] = [
       ['card', "the card's preferred model"],
       ['stage-rule', 'the AI loop stage model rule'],
-      ['workspace-default', 'the workspace default model'],
+      ['workspace-default', 'the user default model'],
       ['escalation', 'the AI loop model escalation ladder'],
     ];
     for (const [source, label] of cases) {
@@ -1400,8 +1456,8 @@ suite('orchestrated dispatch model reporting', () => {
     assert.match(requested ?? '', /source: the card's preferred model; passed to the CLI exactly as shown/);
     assert.ok(actual);
     assert.match(actual ?? '', /Claude Code stream-json system\.init\.model/);
-    assert.ok(activity.includes(requested?.trimEnd() ?? ''));
-    assert.ok(activity.includes(actual?.trimEnd() ?? ''));
+    assert.match(activity, /Model: "sonnet" \(card\)\./);
+    assert.match(activity, /Actual model: "claude-sonnet-5\.5" \(requested "sonnet"\)/);
   });
 
   test('records a bounded unavailable reason without changing a completed dispatch', async () => {
@@ -1437,7 +1493,7 @@ suite('orchestrated dispatch model reporting', () => {
     assert.ok(unconfirmed);
     assert.match(unconfirmed ?? '', /model confirmation only; dispatch outcome is recorded separately/);
     assert.match(unconfirmed ?? '', /CLI emitted model metadata that was missing, malformed/);
-    assert.ok(activity.includes(unconfirmed?.trimEnd() ?? ''));
+    assert.match(activity, /^### \S+ - Model not confirmed: the CLI emitted model metadata that was missing, malformed[^\n]*$/m);
     assert.match(activity, /STATUS: DONE/);
   });
 });
