@@ -6,7 +6,14 @@ All notable changes to MWNN Kanban are documented here. The format follows
 ## [Unreleased]
 
 ### Added
-- The Agent CLI Models panel has a **Populate Agent CLI Models and Thinking Levels** button above the model lists. It runs the existing command, with the same summary and Merge/Replace prompt, and the open panel then shows the saved lists.
+- The Agent CLI Models panel has a **Populate Agent CLI Models and Thinking Levels** button in the Model lists header. It runs the existing command, with the same summary and Merge/Replace prompt, and the open panel then shows the saved lists.
+
+### Changed
+- **Agent CLI Models** now opens with an **AI loop stages** table: one row per CLI and one column per stage, each cell holding a model and a thinking level. An unset cell shows the inherited value in grey; a saved override has a blue bar and a ✕. CLI access checkboxes sit in each CLI's row. **Save to: Workspace | User** is in this section's header and applies only to CLI access and stage overrides. The extra-charges confirmation under the table is a User setting.
+- **Model lists** collapse to one row per CLI, with the default model, default thinking level, and a link showing the model count. Opening the link shows a filterable list. Defaults can be changed without opening the list. These lists stay User settings, shared by every project.
+- Cursor Agent CLI and Cursor Agent CLI Other show **No thinking level** instead of a field. A level already saved there stays visible as **not applied**, with a ✕ to remove it.
+- Model and thinking-level fields open a picker with the full suggestion list. Saving keeps keyboard focus and typed text, and a refused edit shows its reason at the top without scrolling away.
+- When no agent CLI is found, the screen says so and names `mwnn-kanban.agentCliPaths`. A CLI that is not allowed has dimmed stage cells that can still be edited.
 
 ## [1.0.31] - 2026-12-26
 

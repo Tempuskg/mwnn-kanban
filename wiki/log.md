@@ -2,7 +2,7 @@
 title: "Wiki Log"
 type: overview
 created: 2026-10-10
-updated: 2026-10-10
+updated: 2026-12-27
 sources:
   - AGENTS.md
 tags:
@@ -31,4 +31,8 @@ Pages touched: board-contract.md, log.md
 
 ## [2026-12-27] update | Command UI Surfaces
 Recorded the populate button added to the Agent CLI Models panel and resolved the overlapping-commands note (card-my5z2r7o-2, mwnn-kanban-pro board).
+Pages touched: command-ui-surfaces.md, log.md
+
+## [2026-12-27] update | Command UI Surfaces
+Recorded the redesigned Agent CLI Models panel: the AI loop stages table first, collapsed Model lists, **Save to** only for CLI access and stage overrides, Cursor **No thinking level**, and Populate in the Model lists header (card-my5zv0px-8). Also noted that the board model-picker link now opens the same panel (card-mv2ik8oc-5).
 Pages touched: command-ui-surfaces.md, log.md
