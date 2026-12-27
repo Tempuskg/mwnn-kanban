@@ -74,13 +74,20 @@ export function closeNamePicker(): void {
  * Turn a text field into a combobox over `names`. Option elements exist only
  * while this picker is open. Choosing a name writes it into the field and
  * fires `change` once; Escape leaves the typed value as it is.
+ * Returns the drop-down arrow drawn at the field's right end, so a caller can
+ * put a field button such as ✕ before it.
  */
-export function wireNamePicker(input: HTMLInputElement, names: readonly string[]): void {
+export function wireNamePicker(input: HTMLInputElement, names: readonly string[]): HTMLElement {
   const listed = uniqueNames(names);
   const combo = document.createElement('div');
   combo.className = 'name-picker';
   input.replaceWith(combo);
-  combo.append(input);
+  // The arrow is drawn in CSS. The field already announces the list, so the
+  // arrow is hidden from screen readers and is not a Tab stop.
+  const arrow = document.createElement('span');
+  arrow.className = 'name-picker-arrow';
+  arrow.setAttribute('aria-hidden', 'true');
+  combo.append(input, arrow);
 
   const listId = `${input.id}-suggestions`;
   input.setAttribute('role', 'combobox');
@@ -221,6 +228,21 @@ export function wireNamePicker(input: HTMLInputElement, names: readonly string[]
   input.addEventListener('click', () => {
     open();
   });
+  arrow.addEventListener('mousedown', (event) => {
+    // Keep focus where it is so a focused field does not blur-save.
+    event.preventDefault();
+  });
+  arrow.addEventListener('click', () => {
+    if (input.disabled) {
+      return;
+    }
+    if (list) {
+      close();
+      return;
+    }
+    input.focus();
+    open();
+  });
   input.addEventListener('input', () => {
     if (!list) {
       open();
@@ -266,4 +288,5 @@ export function wireNamePicker(input: HTMLInputElement, names: readonly string[]
       close();
     }
   });
+  return arrow;
 }

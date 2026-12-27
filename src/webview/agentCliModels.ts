@@ -583,7 +583,7 @@ function stageField(
   input.title = description.textContent ?? '';
   const form = element('form');
   form.append(input);
-  wireNamePicker(input, models ? stage.suggestedModels : stage.suggestedThinkingLevels);
+  const arrow = wireNamePicker(input, models ? stage.suggestedModels : stage.suggestedThinkingLevels);
   wireStageOverrideAutoSave(input, form, {
     // Text still being saved counts as saved, so leaving the field does not post it twice.
     ownedValue: shown.pending ? shown.text : own,
@@ -598,7 +598,8 @@ function stageField(
   });
   wrapper.append(form, description);
   for (const label of stageOverrideCommandLabels(own !== null)) {
-    wrapper.append(removeButton(`${id}-remove`, `${label}: ${where} ${noun}`, () => edit('remove', input.value), [id]));
+    // Inside the field, before the drop-down arrow.
+    arrow.before(removeButton(`${id}-remove`, `${label}: ${where} ${noun}`, () => edit('remove', input.value), [id]));
   }
   for (const note of notes) {
     // Screen readers hear the note through the field's description.
