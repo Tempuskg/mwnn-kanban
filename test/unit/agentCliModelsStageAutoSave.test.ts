@@ -1,6 +1,7 @@
 import * as assert from 'node:assert/strict';
 import { suite, test } from 'node:test';
 import {
+  stageFieldText,
   stageOverrideCommandLabels,
   wireStageOverrideAutoSave,
   type StageOverrideAutoSaveForm,
@@ -126,5 +127,29 @@ suite('Agent CLI Models stage override auto-save', () => {
     input.dispatch('blur');
     input.dispatch('change');
     assert.deepEqual(posted, []);
+  });
+});
+
+suite('stage field text across renders', () => {
+  test('an untouched field takes the host value', () => {
+    assert.deepEqual(stageFieldText('new', undefined, false), { text: 'new', pending: false });
+    assert.deepEqual(stageFieldText('new', { typed: 'old', saved: 'old' }, false), { text: 'new', pending: false });
+  });
+
+  test('half-typed text is kept and not marked as posted', () => {
+    assert.deepEqual(stageFieldText('old', { typed: 'gp', saved: 'old' }, false), { text: 'gp', pending: false });
+    assert.deepEqual(stageFieldText('other', { typed: 'gp', saved: 'old' }, false), { text: 'gp', pending: false });
+  });
+
+  test('a posted value stays until its own state arrives', () => {
+    const draft = { typed: 'gpt-6', saved: 'old', posted: 'gpt-6' };
+    assert.deepEqual(stageFieldText('old', draft, false), { text: 'gpt-6', pending: true });
+    assert.deepEqual(stageFieldText('gpt-6', draft, false), { text: 'gpt-6', pending: false });
+    assert.deepEqual(stageFieldText('gpt-6', { ...draft, typed: ' gpt-6 ', posted: ' gpt-6 ' }, false), { text: 'gpt-6', pending: false });
+  });
+
+  test('a refused edit keeps the typed text', () => {
+    assert.deepEqual(stageFieldText('old', { typed: 'bad', saved: 'old', posted: 'bad' }, true), { text: 'bad', pending: false });
+    assert.deepEqual(stageFieldText('old', { typed: 'old', saved: 'old' }, true), { text: 'old', pending: false });
   });
 });

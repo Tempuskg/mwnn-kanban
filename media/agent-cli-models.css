@@ -13,7 +13,7 @@ h3, h4 { font-size: 14px; }
 .user-lists { margin-bottom: 16px; }
 .providers { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 16px; }
 .provider, .stages { padding: 20px; border: 1px solid var(--vscode-panel-border); border-radius: 6px; }
-.stages { margin-top: 24px; }
+.stages { margin-bottom: 24px; }
 .stage { padding: 12px 0; border-top: 1px solid var(--vscode-panel-border); }
 ol { padding: 0; list-style: none; }
 li { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }
@@ -30,3 +30,4 @@ button:disabled, input:disabled, select:disabled { opacity: 0.6; cursor: wait; }
 button:focus-visible, input:focus, select:focus { outline: 1px solid var(--vscode-focusBorder); outline-offset: 2px; }
 .inherited { color: var(--vscode-descriptionForeground); font-style: italic; overflow-wrap: anywhere; }
 .error { padding: 12px; color: var(--vscode-errorForeground); border: 1px solid var(--vscode-inputValidation-errorBorder); background: var(--vscode-inputValidation-errorBackground); }
+.error-bar { position: fixed; top: 0; left: 0; right: 0; z-index: 10; margin: 0; background: linear-gradient(var(--vscode-inputValidation-errorBackground), var(--vscode-inputValidation-errorBackground)), var(--vscode-editor-background); box-shadow: 0 2px 6px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.3)); }
