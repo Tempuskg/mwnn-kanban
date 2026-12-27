@@ -615,6 +615,12 @@ function stageField(
   return wrapper;
 }
 
+/** Cursor Other shares Cursor's executable, so it also shares Cursor's allow checkbox. */
+function cliIsAllowed(current: AgentCliSettingsPanelState, provider: StageProviderId): boolean {
+  const executable = provider === 'cursor-other' ? 'cursor' : provider;
+  return current.clis.find((cli) => cli.id === executable)?.allowed !== false;
+}
+
 function accessCell(cli: AgentCliSettingsPanelCli | undefined, current: AgentCliSettingsPanelState): HTMLElement {
   const access = element('div');
   access.className = 'cli-access';
@@ -709,6 +715,10 @@ function stageSection(current: AgentCliSettingsPanelState, drafts: ReadonlyMap<s
   for (const provider of [...new Set(current.stages.map((stage) => stage.provider))]) {
     const cells = current.stages.filter((stage) => stage.provider === provider);
     const row = element('tr');
+    const allowed = cliIsAllowed(current, provider);
+    if (!allowed) {
+      row.classList.add('cli-disallowed');
+    }
     const head = element('th');
     head.scope = 'row';
     head.append(cliName(provider, cells[0]?.label ?? provider), accessCell(current.clis.find((cli) => cli.id === provider), current));
@@ -794,7 +804,19 @@ function build(
     error.setAttribute('role', 'alert');
     page.append(error);
   }
-  page.append(element('h1', 'Agent CLI Models'), stageSection(current, stageDrafts));
+  page.append(element('h1', 'Agent CLI Models'));
+  // Installed CLIs are omitted from both lists when none resolve on this machine.
+  if (current.clis.length === 0 && current.providers.length === 0) {
+    const missing = element(
+      'p',
+      'No agent CLI was found. Install GitHub Copilot CLI, OpenAI Codex CLI, Claude Code CLI, or Cursor Agent CLI, or set their executable paths in mwnn-kanban.agentCliPaths.',
+    );
+    missing.className = 'no-cli';
+    missing.setAttribute('role', 'status');
+    page.append(missing);
+  } else {
+    page.append(stageSection(current, stageDrafts));
+  }
   const lists = element('section');
   lists.className = 'user-lists';
   const header = element('div');

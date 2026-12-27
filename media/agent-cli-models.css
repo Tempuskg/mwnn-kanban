@@ -5,6 +5,7 @@ h1 { font-size: 24px; margin-top: 0; }
 h2 { font-size: 18px; margin-top: 0; }
 h3, h4 { font-size: 14px; }
 .muted { color: var(--vscode-descriptionForeground); }
+.no-cli { margin: 8px 0 16px; padding: 10px 12px; color: var(--vscode-foreground); border: 1px solid var(--vscode-panel-border); background: var(--vscode-inputValidation-infoBackground, transparent); }
 .stages { margin-bottom: 24px; }
 .stages-header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
 .stages-header h2 { margin: 0; }
@@ -13,11 +14,12 @@ h3, h4 { font-size: 14px; }
 .scope-switch [role="group"] { display: flex; }
 .scope-switch button { padding: 3px 12px; border-color: var(--vscode-panel-border); }
 .scope-switch button[aria-pressed="true"] { color: var(--vscode-button-foreground); background: var(--vscode-button-background); }
-.stage-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.stage-table { width: 100%; border-collapse: collapse; table-layout: fixed; border: 1px solid var(--vscode-panel-border); }
 .stage-table thead th { font-weight: normal; font-size: 12px; text-align: left; color: var(--vscode-descriptionForeground); padding: 6px; }
 .stage-table thead th:first-child { width: 150px; }
 .stage-table tbody th, .stage-table td { padding: 6px; vertical-align: top; text-align: left; border-top: 1px solid var(--vscode-panel-border); }
 .stage-table tbody th { font-weight: normal; }
+.stage-table tr.cli-disallowed td { opacity: 0.55; }
 .cli-name { display: block; font-weight: 600; padding-top: 4px; }
 .cli-access { display: flex; align-items: center; gap: 6px; margin-top: 2px; font-size: 12px; color: var(--vscode-descriptionForeground); }
 .cli-access input { margin: 0; accent-color: var(--vscode-checkbox-foreground); }
@@ -81,20 +83,52 @@ ol { padding: 0; list-style: none; }
 li { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }
 .entry-name { flex: 1; overflow-wrap: anywhere; min-width: 120px; }
 .badge { background: var(--vscode-badge-background); color: var(--vscode-badge-foreground); padding: 3px 6px; border-radius: 3px; font-size: 11px; }
-input, select { box-sizing: border-box; color: var(--vscode-input-foreground); background: var(--vscode-input-background); border: 1px solid var(--vscode-input-border, transparent); padding: 6px 8px; font: inherit; }
+input, select { box-sizing: border-box; color: var(--vscode-input-foreground); background: var(--vscode-input-background); border: 1px solid var(--vscode-input-border, var(--vscode-panel-border)); padding: 6px 8px; font: inherit; }
 button { cursor: pointer; color: var(--vscode-button-secondaryForeground); background: var(--vscode-button-secondaryBackground); border: 1px solid transparent; padding: 6px 10px; font: inherit; }
-button:hover { background: var(--vscode-button-secondaryHoverBackground, var(--vscode-button-secondaryBackground)); }
 button.primary { color: var(--vscode-button-foreground); background: var(--vscode-button-background); }
-button.primary:hover { background: var(--vscode-button-hoverBackground); }
 button.link, .name-row button { color: var(--vscode-textLink-foreground); background: transparent; padding: 2px 4px; }
+button:hover { background: var(--vscode-button-secondaryHoverBackground, var(--vscode-button-secondaryBackground)); }
+button.primary:hover { background: var(--vscode-button-hoverBackground); }
 button.link:hover, .name-row button:hover { color: var(--vscode-textLink-activeForeground); background: transparent; text-decoration: underline; }
 button:disabled, input:disabled, select:disabled { opacity: 0.6; cursor: wait; }
-button:focus-visible, input:focus, select:focus { outline: 1px solid var(--vscode-focusBorder); outline-offset: 2px; }
+button:focus-visible, input:focus, select:focus, input[type="checkbox"]:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 2px; }
 .inherited { color: var(--vscode-descriptionForeground); font-style: italic; overflow-wrap: anywhere; }
 .name-picker { position: relative; }
-.name-picker-list { position: absolute; top: calc(100% + 4px); left: 0; right: 0; z-index: 5; box-sizing: border-box; max-height: 240px; overflow-y: auto; background: var(--vscode-dropdown-background, var(--vscode-input-background)); color: var(--vscode-dropdown-foreground, var(--vscode-input-foreground)); border: 1px solid var(--vscode-dropdown-border, var(--vscode-input-border, transparent)); box-shadow: 0 2px 8px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.3)); }
+.name-picker-list { position: absolute; top: calc(100% + 4px); left: 0; right: 0; z-index: 5; box-sizing: border-box; max-height: 240px; overflow-y: auto; background: var(--vscode-dropdown-background, var(--vscode-input-background)); color: var(--vscode-dropdown-foreground, var(--vscode-input-foreground)); border: 1px solid var(--vscode-dropdown-border, var(--vscode-input-border, var(--vscode-panel-border))); box-shadow: 0 2px 8px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.3)); }
 .name-picker-option { padding: 6px 8px; cursor: pointer; overflow-wrap: anywhere; }
 .name-picker-option:hover, .name-picker-option.active { background: var(--vscode-list-hoverBackground, var(--vscode-list-inactiveSelectionBackground)); color: var(--vscode-list-hoverForeground, inherit); }
 .name-picker-empty { margin: 0; padding: 6px 8px; color: var(--vscode-descriptionForeground); }
 .error { padding: 12px; color: var(--vscode-errorForeground); border: 1px solid var(--vscode-inputValidation-errorBorder); background: var(--vscode-inputValidation-errorBackground); }
 .error-bar { position: fixed; top: 0; left: 0; right: 0; z-index: 10; margin: 0; background: linear-gradient(var(--vscode-inputValidation-errorBackground), var(--vscode-inputValidation-errorBackground)), var(--vscode-editor-background); box-shadow: 0 2px 6px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.3)); }
+body.vscode-high-contrast button,
+body.vscode-high-contrast-light button,
+body.vscode-high-contrast input,
+body.vscode-high-contrast-light input,
+body.vscode-high-contrast select,
+body.vscode-high-contrast-light select,
+body.vscode-high-contrast .stage-table,
+body.vscode-high-contrast-light .stage-table,
+body.vscode-high-contrast .stage-table th,
+body.vscode-high-contrast-light .stage-table th,
+body.vscode-high-contrast .stage-table td,
+body.vscode-high-contrast-light .stage-table td,
+body.vscode-high-contrast .name-list-rows,
+body.vscode-high-contrast-light .name-list-rows,
+body.vscode-high-contrast .name-picker-list,
+body.vscode-high-contrast-light .name-picker-list,
+body.vscode-high-contrast .no-cli,
+body.vscode-high-contrast-light .no-cli {
+  border-color: var(--vscode-contrastBorder);
+}
+body.vscode-high-contrast button:focus-visible,
+body.vscode-high-contrast-light button:focus-visible,
+body.vscode-high-contrast input:focus,
+body.vscode-high-contrast-light input:focus,
+body.vscode-high-contrast select:focus,
+body.vscode-high-contrast-light select:focus,
+body.vscode-high-contrast input[type="checkbox"]:focus-visible,
+body.vscode-high-contrast-light input[type="checkbox"]:focus-visible,
+body.vscode-high-contrast .name-row [tabindex]:focus,
+body.vscode-high-contrast-light .name-row [tabindex]:focus {
+  outline-color: var(--vscode-contrastActiveBorder, var(--vscode-focusBorder));
+}
