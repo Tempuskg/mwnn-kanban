@@ -31,6 +31,29 @@ export function namePickerContent(names: readonly string[], filter: string): Nam
   return { names: matches, note };
 }
 
+export interface NameListRow {
+  readonly name: string;
+  readonly listed: boolean;
+}
+
+/**
+ * Rows of an Agent CLI Models list, in display and arrow-key order. Saved
+ * names lead with the default; a typed name that is not saved goes first so
+ * it can be added without scrolling; bundled suggestions not saved go last.
+ */
+export function nameListRows(names: readonly string[], suggested: readonly string[], filter: string): NameListRow[] {
+  const text = filter.trim();
+  const needle = text.toLowerCase();
+  const typed = text !== '' && !names.includes(text) ? [text] : [];
+  const offers = uniqueNames(suggested).filter((name) =>
+    !names.includes(name) && !typed.includes(name) && name.toLowerCase().includes(needle));
+  return [
+    ...typed.map((name) => ({ name, listed: false })),
+    ...namePickerContent(names, text).names.map((name) => ({ name, listed: true })),
+    ...offers.map((name) => ({ name, listed: false })),
+  ];
+}
+
 function uniqueNames(names: readonly string[]): string[] {
   return [...new Set(names)];
 }

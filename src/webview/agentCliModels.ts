@@ -14,7 +14,7 @@ import {
   wireStageOverrideAutoSave,
   type StageFieldDraft,
 } from './agentCliModelsStageAutoSave';
-import { closeNamePicker, namePickerContent, wireNamePicker } from './namePicker';
+import { closeNamePicker, nameListRows, wireNamePicker } from './namePicker';
 
 declare function acquireVsCodeApi(): { postMessage(message: AgentCliSettingsPanelMessage): void };
 const host = acquireVsCodeApi();
@@ -293,17 +293,12 @@ function nameList(provider: AgentCliSettingsPanelProvider, list: AgentCliPanelLi
 
   const fill = (): void => {
     const text = filter.value.trim();
-    const needle = text.toLowerCase();
-    const shown = namePickerContent(names, text).names;
-    // A typed name that is not listed, then bundled suggestions not listed yet, can be added.
-    const offers = [...new Set([
-      ...text !== '' && !names.includes(text) ? [text] : [],
-      ...suggested.filter((name) => !names.includes(name) && name.toLowerCase().includes(needle)),
-    ])];
+    const ordered = nameListRows(names, suggested, text);
+    const shown = ordered.filter((row) => row.listed);
     rows = [];
     current = undefined;
     const nodes: HTMLElement[] = [];
-    for (const built of [...offers.map(offerRow), ...shown.map(listedRow)]) {
+    for (const built of ordered.map((row) => row.listed ? listedRow(row.name) : offerRow(row.name))) {
       built.row.className = 'name-row';
       built.row.setAttribute('role', 'row');
       for (const [index, cell] of Array.from(built.row.children).entries()) {
