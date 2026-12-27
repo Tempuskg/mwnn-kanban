@@ -5,6 +5,9 @@ All notable changes to MWNN Kanban are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- In High Contrast and High Contrast Light, the selected **Save to** button (**Workspace** or **User**) on the **Agent CLI Models** screen is now filled, so it stands out from the other button and from keyboard focus.
+
 ## [1.0.32] - 2026-12-27
 
 ### Added
