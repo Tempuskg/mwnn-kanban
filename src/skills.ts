@@ -11,9 +11,9 @@
  */
 
 /** AI tools we can install skills for. */
-export type AiEnvironment = 'copilot' | 'codex' | 'claude-code' | 'cursor';
+export type AiEnvironment = 'copilot' | 'codex' | 'claude-code' | 'cursor' | 'antigravity';
 
-export const AI_ENVIRONMENTS: readonly AiEnvironment[] = ['copilot', 'codex', 'claude-code', 'cursor'];
+export const AI_ENVIRONMENTS: readonly AiEnvironment[] = ['copilot', 'codex', 'claude-code', 'cursor', 'antigravity'];
 
 /** A parsed skill document: metadata plus the markdown body (no frontmatter). */
 export interface SkillSource {
@@ -55,7 +55,10 @@ export function parseSkillDocument(slug: string, raw: string): SkillSource {
   };
 }
 
-/** Where a skill file lives in the workspace for a given environment. */
+/**
+ * Where a skill file lives in the workspace for a given environment. Antigravity
+ * reads the same `.agents/skills` customization root as Codex, so both share one file.
+ */
 export function skillFilePath(env: AiEnvironment, slug: string): string {
   switch (env) {
     case 'copilot':
@@ -65,6 +68,7 @@ export function skillFilePath(env: AiEnvironment, slug: string): string {
     case 'cursor':
       return `.cursor/rules/${slug}.mdc`;
     case 'codex':
+    case 'antigravity':
       return `.agents/skills/${slug}/SKILL.md`;
   }
 }
@@ -108,6 +112,11 @@ export function renderCursorRule(skill: SkillSource): string {
 
 /** Codex `.agents/skills/<slug>/SKILL.md`, at either scope. */
 export function renderCodexSkill(skill: SkillSource): string {
+  return renderClaudeSkill(skill);
+}
+
+/** Antigravity `skills/<slug>/SKILL.md`, in `.agents/` or the user's `~/.gemini/config/`. */
+export function renderAntigravitySkill(skill: SkillSource): string {
   return renderClaudeSkill(skill);
 }
 
@@ -160,9 +169,10 @@ export function upsertManagedBlock(existing: string, inner: string, marker: stri
 
 /**
  * Plan every file write needed to install `skills` for the given `envs`.
- * Per-tool files are rendered outright. Codex also gets a managed pointer block
- * folded into `existingAgentsMd` (its current content, if any), planned after the
- * skill files so a failed write never leaves a pointer to a missing file.
+ * Per-tool files are rendered outright, once per path (Codex and Antigravity
+ * share `.agents/skills`). Codex also gets a managed pointer block folded into
+ * `existingAgentsMd` (its current content, if any), planned after the skill files
+ * so a failed write never leaves a pointer to a missing file.
  */
 export function planSkillInstallation(
   skills: readonly SkillSource[],
@@ -175,12 +185,15 @@ export function planSkillInstallation(
     codex: [],
     'claude-code': [],
     cursor: [],
+    antigravity: [],
   };
 
   for (const env of dedupe(envs)) {
     for (const skill of skills) {
       const path = skillFilePath(env, skill.slug);
-      writes.push({ path, content: renderWorkspaceSkill(env, skill) });
+      if (!writes.some((write) => write.path === path)) {
+        writes.push({ path, content: renderWorkspaceSkill(env, skill) });
+      }
       referencePathsByEnv[env].push(path);
     }
     if (env === 'codex') {
@@ -243,6 +256,7 @@ export function userSkillFilePath(env: AiEnvironment, slug: string, folders: Use
     case 'copilot':
     case 'claude-code':
     case 'codex':
+    case 'antigravity':
       return userSkillMdPath(env, slug, folders);
     case 'cursor':
       return undefined;
@@ -335,6 +349,7 @@ export function planUserSkillInstallation(
     codex: [],
     'claude-code': [],
     cursor: [],
+    antigravity: [],
   };
 
   for (const env of dedupe(envs)) {
@@ -360,13 +375,19 @@ export function planUserSkillInstallation(
 }
 
 /**
- * Home-relative folder holding each SKILL.md-format tool's user-level skills.
- * Codex reads `~/.agents/skills`, which `CODEX_HOME` does not move.
+ * Home-relative folder segments holding each SKILL.md-format tool's user-level
+ * skills. Codex reads `~/.agents/skills`, which `CODEX_HOME` does not move, and
+ * Antigravity reads its global customization root `~/.gemini/config/skills`.
  */
-const USER_SKILL_ROOTS = { copilot: '.copilot', codex: '.agents', 'claude-code': '.claude' } as const;
+const USER_SKILL_ROOTS = {
+  copilot: ['.copilot'],
+  codex: ['.agents'],
+  'claude-code': ['.claude'],
+  antigravity: ['.gemini', 'config'],
+} as const;
 
 function userSkillMdPath(env: keyof typeof USER_SKILL_ROOTS, slug: string, folders: UserSkillFolders): string {
-  return joinPath(folders.home, USER_SKILL_ROOTS[env], 'skills', slug, 'SKILL.md');
+  return joinPath(folders.home, ...USER_SKILL_ROOTS[env], 'skills', slug, 'SKILL.md');
 }
 
 /** Join path segments onto `base` with the separator `base` already uses (`\` on Windows homes). */
@@ -386,6 +407,8 @@ export function renderWorkspaceSkill(env: AiEnvironment, skill: SkillSource): st
       return renderCursorRule(skill);
     case 'codex':
       return renderCodexSkill(skill);
+    case 'antigravity':
+      return renderAntigravitySkill(skill);
   }
 }
 
@@ -398,6 +421,8 @@ export function renderUserSkill(env: Exclude<AiEnvironment, 'cursor'>, skill: Sk
       return renderClaudeSkill(skill);
     case 'codex':
       return renderCodexSkill(skill);
+    case 'antigravity':
+      return renderAntigravitySkill(skill);
   }
 }
 

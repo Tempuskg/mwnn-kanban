@@ -80,6 +80,9 @@ export async function detectAiEnvironments(fs: Pick<FileSystemLike, 'exists'>): 
   if ((await fs.exists('.cursor')) || (await fs.exists('.cursorrules'))) {
     found.add('cursor');
   }
+  if ((await fs.exists('GEMINI.md')) || (await fs.exists('.agents/rules')) || (await fs.exists('.agent'))) {
+    found.add('antigravity');
+  }
   return found;
 }
 
@@ -189,8 +192,9 @@ export interface RefreshInstalledSkillsOptions {
   readonly log?: (message: string) => void;
 }
 
-const WORKSPACE_SKILL_ENVS: readonly Exclude<AiEnvironment, 'codex'>[] = ['copilot', 'claude-code', 'cursor'];
-const USER_SKILL_ENVS: readonly ('copilot' | 'claude-code')[] = ['copilot', 'claude-code'];
+/** Antigravity's workspace skills share Codex's `.agents/skills` files, which `refreshCodex` covers. */
+const WORKSPACE_SKILL_ENVS: readonly Exclude<AiEnvironment, 'codex' | 'antigravity'>[] = ['copilot', 'claude-code', 'cursor'];
+const USER_SKILL_ENVS: readonly ('copilot' | 'claude-code' | 'antigravity')[] = ['copilot', 'claude-code', 'antigravity'];
 
 function hasSameNormalizedContent(a: string, b: string): boolean {
   return a.replace(/\r\n?/g, '\n') === b.replace(/\r\n?/g, '\n');

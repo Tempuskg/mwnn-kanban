@@ -196,6 +196,39 @@ suite('Import Plan skill installation scope isolation', () => {
     assert.deepEqual(references, expected);
   });
 
+  test('default mode installs Antigravity skills under ~/.gemini/config/skills when detected', async () => {
+    await fs.rm(workspace, { recursive: true, force: true });
+    await fs.mkdir(workspace, { recursive: true });
+    await fs.writeFile(path.join(workspace, 'GEMINI.md'), '# Repo gemini rules\n');
+    const written: string[] = [];
+
+    const { skipped, references } = await run(undefined, 'claude-code', written);
+
+    assert.deepEqual(await snapshot(workspace), new Map([['GEMINI.md', '# Repo gemini rules\n']]));
+    assert.deepEqual(skipped, []);
+    const antigravity = SLUGS.map((slug) => path.join(home, '.gemini', 'config', 'skills', slug, 'SKILL.md'));
+    const claude = SLUGS.map((slug) => path.join(home, '.claude', 'skills', slug, 'SKILL.md'));
+    assert.deepEqual([...written].sort(), [...antigravity, ...claude].sort());
+    assert.deepEqual(references, claude);
+    for (const skill of skills) {
+      const content = await fs.readFile(path.join(home, '.gemini', 'config', 'skills', skill.slug, 'SKILL.md'), 'utf8');
+      assert.equal(content, renderClaudeSkill(skill));
+    }
+  });
+
+  test('workspace mode with an Antigravity handoff writes .agents/skills and leaves AGENTS.md alone', async () => {
+    await fs.rm(workspace, { recursive: true, force: true });
+    await fs.mkdir(workspace, { recursive: true });
+    const written: string[] = [];
+
+    const { references } = await run('workspace', 'antigravity', written);
+
+    const after = await snapshot(workspace);
+    assert.deepEqual([...after.keys()].sort(), SLUGS.map((slug) => `.agents/skills/${slug}/SKILL.md`).sort());
+    assert.deepEqual(references, SLUGS.map((slug) => `.agents/skills/${slug}/SKILL.md`));
+    assert.deepEqual(written, []);
+  });
+
   test('a repeated default import rewrites nothing', async () => {
     await run(undefined, 'codex', []);
     const again: string[] = [];
@@ -367,6 +400,8 @@ suite('Installed skill refresh on activation', () => {
       path.join(home, '.claude', 'skills', 'mwnn-plan-import', 'SKILL.md'),
       path.join(home, '.copilot', 'skills', 'mwnn-card-authoring', 'SKILL.md'),
       path.join(home, '.copilot', 'skills', 'mwnn-plan-import', 'SKILL.md'),
+      path.join(home, '.gemini', 'config', 'skills', 'mwnn-card-authoring', 'SKILL.md'),
+      path.join(home, '.gemini', 'config', 'skills', 'mwnn-plan-import', 'SKILL.md'),
     ];
     for (const full of userTargets) {
       await fs.mkdir(path.dirname(full), { recursive: true });
