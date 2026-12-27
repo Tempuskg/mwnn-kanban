@@ -10,6 +10,7 @@ import {
   planUserSkillInstallation,
   referencePathsForEnv,
   renderAgentsSection,
+  renderAntigravitySkill,
   renderClaudeSkill,
   renderCopilotInstruction,
   renderCopilotSkill,
@@ -120,7 +121,7 @@ suite('install planning', () => {
   const skills = [parseSample(), parseSkillDocument('mwnn-card-authoring', '---\nname: "MWNN Card Authoring"\ndescription: "Card contract."\n---\n\nCard body.')];
 
   test('includes every supported provider environment', () => {
-    assert.deepEqual([...AI_ENVIRONMENTS], ['copilot', 'codex', 'claude-code', 'cursor']);
+    assert.deepEqual([...AI_ENVIRONMENTS], ['copilot', 'codex', 'claude-code', 'cursor', 'antigravity']);
   });
 
   test('skillFilePath maps each environment to its native location', () => {
@@ -128,6 +129,27 @@ suite('install planning', () => {
     assert.equal(skillFilePath('claude-code', 'x'), '.claude/skills/x/SKILL.md');
     assert.equal(skillFilePath('cursor', 'x'), '.cursor/rules/x.mdc');
     assert.equal(skillFilePath('codex', 'x'), '.agents/skills/x/SKILL.md');
+    assert.equal(skillFilePath('antigravity', 'x'), '.agents/skills/x/SKILL.md');
+  });
+
+  test('Antigravity plans its workspace skills under .agents/skills without an AGENTS.md block', () => {
+    const plan = planSkillInstallation(skills, ['antigravity'], '# Existing\n');
+    assert.deepEqual(
+      plan.writes.map((write) => write.path),
+      ['.agents/skills/mwnn-plan-import/SKILL.md', '.agents/skills/mwnn-card-authoring/SKILL.md'],
+    );
+    assert.equal(plan.writes[0]?.content, renderAntigravitySkill(skills[0] as SkillSource));
+    assert.deepEqual(plan.referencePathsByEnv.antigravity, plan.writes.map((write) => write.path));
+  });
+
+  test('Codex and Antigravity share one write per .agents/skills file', () => {
+    const plan = planSkillInstallation(skills, ['antigravity', 'codex'], undefined);
+    assert.deepEqual(plan.writes.map((write) => write.path), [
+      '.agents/skills/mwnn-plan-import/SKILL.md',
+      '.agents/skills/mwnn-card-authoring/SKILL.md',
+      'AGENTS.md',
+    ]);
+    assert.deepEqual(plan.referencePathsByEnv.antigravity, plan.referencePathsByEnv.codex);
   });
 
   test('referencePathsForEnv lists per-skill files, including for Codex', () => {
@@ -184,6 +206,18 @@ suite('user-level install planning', () => {
     assert.equal(userSkillFilePath('copilot', 'x', posix), '/home/ada/.copilot/skills/x/SKILL.md');
     assert.equal(userSkillFilePath('claude-code', 'x', windows), 'C:\\Users\\ada\\.claude\\skills\\x\\SKILL.md');
     assert.equal(userSkillFilePath('cursor', 'x', posix), undefined);
+  });
+
+  test('maps Antigravity to its global customization root ~/.gemini/config/skills', () => {
+    assert.equal(userSkillFilePath('antigravity', 'x', posix), '/home/ada/.gemini/config/skills/x/SKILL.md');
+    assert.equal(userSkillFilePath('antigravity', 'x', windows), 'C:\\Users\\ada\\.gemini\\config\\skills\\x\\SKILL.md');
+    const plan = planUserSkillInstallation(skills, ['antigravity'], posix, undefined);
+    assert.deepEqual(plan.writes.map((write) => write.path), [
+      '/home/ada/.gemini/config/skills/mwnn-plan-import/SKILL.md',
+      '/home/ada/.gemini/config/skills/mwnn-card-authoring/SKILL.md',
+    ]);
+    assert.deepEqual(plan.skippedEnvs, []);
+    assert.deepEqual(userReferencePathsForEnv('antigravity', ['mwnn-plan-import', 'mwnn-card-authoring'], posix), plan.referencePathsByEnv.antigravity);
   });
 
   test('builds the Codex AGENTS.md path from CODEX_HOME, else ~/.codex', () => {
@@ -419,7 +453,9 @@ suite('bundled skill scheduling guidance', () => {
     const authoringWrites = plan.writes.filter(
       (write) => write.path.includes('mwnn-card-authoring'),
     );
-    assert.equal(authoringWrites.length, AI_ENVIRONMENTS.length);
+    // Codex and Antigravity share one `.agents/skills` file, so count distinct targets.
+    const targets = new Set(AI_ENVIRONMENTS.map((env) => skillFilePath(env, 'mwnn-card-authoring')));
+    assert.equal(authoringWrites.length, targets.size);
     for (const write of authoringWrites) {
       assert.match(write.content, /### Scheduling a card/, write.path);
     }
