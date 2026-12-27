@@ -146,3 +146,9 @@ body.vscode-high-contrast .name-row [tabindex]:focus,
 body.vscode-high-contrast-light .name-row [tabindex]:focus {
   outline-color: var(--vscode-contrastActiveBorder, var(--vscode-focusBorder));
 }
+body.vscode-high-contrast .scope-switch button[aria-pressed="true"],
+body.vscode-high-contrast-light .scope-switch button[aria-pressed="true"] {
+  color: var(--vscode-editor-background);
+  background: var(--vscode-contrastBorder);
+  font-weight: 600;
+}
