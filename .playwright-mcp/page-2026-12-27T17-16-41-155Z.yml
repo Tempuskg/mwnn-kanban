@@ -1,0 +1,195 @@
+- main [ref=f1e2]:
+  - heading "Agent CLI Models" [level=1] [ref=f1e3]
+  - generic [ref=f1e4]:
+    - generic [ref=f1e5]:
+      - heading "AI loop stages" [level=2] [ref=f1e6]
+      - generic [ref=f1e7]:
+        - generic [ref=f1e8]: Save to
+        - group "Save to" [ref=f1e9]:
+          - button "Workspace" [pressed] [ref=f1e10] [cursor=pointer]
+          - button "User" [ref=f1e11] [cursor=pointer]
+    - paragraph [ref=f1e12]: The model and thinking level each CLI uses at each stage. Grey values are inherited; a blue bar marks a value saved in Workspace.
+    - table [ref=f1e13]:
+      - rowgroup [ref=f1e14]:
+        - row [ref=f1e15]:
+          - columnheader "CLI" [ref=f1e16]
+          - columnheader "Definition" [ref=f1e17]
+          - columnheader "Triage" [ref=f1e18]
+          - columnheader "Implementation" [ref=f1e19]
+          - columnheader "Verification" [ref=f1e20]
+      - rowgroup [ref=f1e21]:
+        - row [ref=f1e22]:
+          - rowheader "Copilot CLI Allow Copilot CLI for AI dispatch Allowed · Workspace" [ref=f1e23]:
+            - generic "Copilot CLI" [ref=f1e24]: Copilot
+            - generic [ref=f1e26]:
+              - checkbox "Allow Copilot CLI for AI dispatch" [checked] [ref=f1e27]
+              - generic [ref=f1e28]: Allowed · Workspace
+          - 'cell "Inherited: gpt-6.2-sol-with-a-long-inherited-name, from Copilot''s default in Model lists. Inherited: medium, from Copilot''s default in Model lists." [ref=f1e29]':
+            - generic [ref=f1e30]:
+              - generic [ref=f1e32]:
+                - combobox "Definition model for Copilot CLI" [ref=f1e33]
+                - generic [aria-hidden] [ref=f1e34] [cursor=pointer]
+              - generic [ref=f1e35]: "Inherited: gpt-6.2-sol-with-a-long-inherited-name, from Copilot's default in Model lists."
+            - generic [ref=f1e36]:
+              - generic [ref=f1e38]:
+                - combobox "Definition thinking level for Copilot CLI" [ref=f1e39]
+                - generic [aria-hidden] [ref=f1e40] [cursor=pointer]
+              - generic [ref=f1e41]: "Inherited: medium, from Copilot's default in Model lists."
+          - 'cell "Inherited: gpt-6.2-sol-with-a-long-inherited-name, from Copilot''s default in Model lists. Inherited: medium, from Copilot''s default in Model lists." [ref=f1e42]':
+            - generic [ref=f1e43]:
+              - generic [ref=f1e45]:
+                - combobox "Triage model for Copilot CLI" [ref=f1e46]
+                - generic [aria-hidden] [ref=f1e47] [cursor=pointer]
+              - generic [ref=f1e48]: "Inherited: gpt-6.2-sol-with-a-long-inherited-name, from Copilot's default in Model lists."
+            - generic [ref=f1e49]:
+              - generic [ref=f1e51]:
+                - combobox "Triage thinking level for Copilot CLI" [ref=f1e52]
+                - generic [aria-hidden] [ref=f1e53] [cursor=pointer]
+              - generic [ref=f1e54]: "Inherited: medium, from Copilot's default in Model lists."
+          - 'cell "Inherited: gpt-6.2-sol-with-a-long-inherited-name, from Copilot''s default in Model lists. Inherited: medium, from Copilot''s default in Model lists." [ref=f1e55]':
+            - generic [ref=f1e56]:
+              - generic [ref=f1e58]:
+                - combobox "Implementation model for Copilot CLI" [ref=f1e59]
+                - generic [aria-hidden] [ref=f1e60] [cursor=pointer]
+              - generic [ref=f1e61]: "Inherited: gpt-6.2-sol-with-a-long-inherited-name, from Copilot's default in Model lists."
+            - generic [ref=f1e62]:
+              - generic [ref=f1e64]:
+                - combobox "Implementation thinking level for Copilot CLI" [ref=f1e65]
+                - generic [aria-hidden] [ref=f1e66] [cursor=pointer]
+              - generic [ref=f1e67]: "Inherited: medium, from Copilot's default in Model lists."
+          - 'cell "Inherited: gpt-6.2-sol-with-a-long-inherited-name, from Copilot''s default in Model lists. Inherited: medium, from Copilot''s default in Model lists." [ref=f1e68]':
+            - generic [ref=f1e69]:
+              - generic [ref=f1e71]:
+                - combobox "Verification model for Copilot CLI" [ref=f1e72]
+                - generic [aria-hidden] [ref=f1e73] [cursor=pointer]
+              - generic [ref=f1e74]: "Inherited: gpt-6.2-sol-with-a-long-inherited-name, from Copilot's default in Model lists."
+            - generic [ref=f1e75]:
+              - generic [ref=f1e77]:
+                - combobox "Verification thinking level for Copilot CLI" [ref=f1e78]
+                - generic [aria-hidden] [ref=f1e79] [cursor=pointer]
+              - generic [ref=f1e80]: "Inherited: medium, from Copilot's default in Model lists."
+        - row [ref=f1e81]:
+          - rowheader "Codex CLI Allow Codex CLI for AI dispatch Allowed · Workspace" [ref=f1e82]:
+            - generic "Codex CLI" [ref=f1e83]: Codex
+            - generic [ref=f1e85]:
+              - checkbox "Allow Codex CLI for AI dispatch" [checked] [ref=f1e86]
+              - generic [ref=f1e87]: Allowed · Workspace
+          - 'cell "Inherited: gpt-6.2-sol-with-a-long-inherited-name, from Codex''s default in Model lists. Inherited: medium, from Codex''s default in Model lists." [ref=f1e88]':
+            - generic [ref=f1e89]:
+              - generic [ref=f1e91]:
+                - combobox "Definition model for Codex CLI" [ref=f1e92]
+                - generic [aria-hidden] [ref=f1e93] [cursor=pointer]
+              - generic [ref=f1e94]: "Inherited: gpt-6.2-sol-with-a-long-inherited-name, from Codex's default in Model lists."
+            - generic [ref=f1e95]:
+              - generic [ref=f1e97]:
+                - combobox "Definition thinking level for Codex CLI" [ref=f1e98]
+                - generic [aria-hidden] [ref=f1e99] [cursor=pointer]
+              - generic [ref=f1e100]: "Inherited: medium, from Codex's default in Model lists."
+          - 'cell "Inherited: gpt-6.2-sol-with-a-long-inherited-name, from Codex''s default in Model lists. Inherited: medium, from Codex''s default in Model lists." [ref=f1e101]':
+            - generic [ref=f1e102]:
+              - generic [ref=f1e104]:
+                - combobox "Triage model for Codex CLI" [ref=f1e105]
+                - generic [aria-hidden] [ref=f1e106] [cursor=pointer]
+              - generic [ref=f1e107]: "Inherited: gpt-6.2-sol-with-a-long-inherited-name, from Codex's default in Model lists."
+            - generic [ref=f1e108]:
+              - generic [ref=f1e110]:
+                - combobox "Triage thinking level for Codex CLI" [ref=f1e111]
+                - generic [aria-hidden] [ref=f1e112] [cursor=pointer]
+              - generic [ref=f1e113]: "Inherited: medium, from Codex's default in Model lists."
+          - 'cell "a-very-long-model-name-that-should-never-run-under-the-arrow-x Remove override: Codex Implementation model Saved in Workspace. high Remove override: Codex Implementation thinking level Saved in Workspace." [ref=f1e114]':
+            - generic [ref=f1e115]:
+              - generic [ref=f1e117]:
+                - combobox "Implementation model for Codex CLI" [ref=f1e118]: a-very-long-model-name-that-should-never-run-under-the-arrow-x
+                - 'button "Remove override: Codex Implementation model" [ref=f1e119] [cursor=pointer]': ✕
+                - generic [aria-hidden] [ref=f1e120] [cursor=pointer]
+              - generic [ref=f1e121]: Saved in Workspace.
+            - generic [ref=f1e122]:
+              - generic [ref=f1e124]:
+                - combobox "Implementation thinking level for Codex CLI" [ref=f1e125]: high
+                - 'button "Remove override: Codex Implementation thinking level" [ref=f1e126] [cursor=pointer]': ✕
+                - generic [aria-hidden] [ref=f1e127] [cursor=pointer]
+              - generic [ref=f1e128]: Saved in Workspace.
+          - 'cell "Inherited: gpt-6.2-sol-with-a-long-inherited-name, from Codex''s default in Model lists. Inherited: medium, from Codex''s default in Model lists." [ref=f1e129]':
+            - generic [ref=f1e130]:
+              - generic [ref=f1e132]:
+                - combobox "Verification model for Codex CLI" [ref=f1e133]
+                - generic [aria-hidden] [ref=f1e134] [cursor=pointer]
+              - generic [ref=f1e135]: "Inherited: gpt-6.2-sol-with-a-long-inherited-name, from Codex's default in Model lists."
+            - generic [ref=f1e136]:
+              - generic [ref=f1e138]:
+                - combobox "Verification thinking level for Codex CLI" [ref=f1e139]
+                - generic [aria-hidden] [ref=f1e140] [cursor=pointer]
+              - generic [ref=f1e141]: "Inherited: medium, from Codex's default in Model lists."
+        - row [ref=f1e142]:
+          - rowheader "Cursor Agent CLI Allow Cursor Agent CLI for AI dispatch Allowed · Workspace" [ref=f1e143]:
+            - generic "Cursor Agent CLI" [ref=f1e144]: Cursor
+            - generic [ref=f1e146]:
+              - checkbox "Allow Cursor Agent CLI for AI dispatch" [checked] [ref=f1e147]
+              - generic [ref=f1e148]: Allowed · Workspace
+          - 'cell "Inherited: gpt-6.2-sol-with-a-long-inherited-name, from Cursor''s default in Model lists. No thinking level" [ref=f1e149]':
+            - generic [ref=f1e150]:
+              - generic [ref=f1e152]:
+                - combobox "Definition model for Cursor Agent CLI" [ref=f1e153]
+                - generic [aria-hidden] [ref=f1e154] [cursor=pointer]
+              - generic [ref=f1e155]: "Inherited: gpt-6.2-sol-with-a-long-inherited-name, from Cursor's default in Model lists."
+            - generic "This CLI has no thinking-level option; it runs at its default effort." [ref=f1e157]: No thinking level
+          - 'cell "Inherited: gpt-6.2-sol-with-a-long-inherited-name, from Cursor''s default in Model lists. No thinking level" [ref=f1e158]':
+            - generic [ref=f1e159]:
+              - generic [ref=f1e161]:
+                - combobox "Triage model for Cursor Agent CLI" [ref=f1e162]
+                - generic [aria-hidden] [ref=f1e163] [cursor=pointer]
+              - generic [ref=f1e164]: "Inherited: gpt-6.2-sol-with-a-long-inherited-name, from Cursor's default in Model lists."
+            - generic "This CLI has no thinking-level option; it runs at its default effort." [ref=f1e166]: No thinking level
+          - 'cell "Inherited: gpt-6.2-sol-with-a-long-inherited-name, from Cursor''s default in Model lists. No thinking level" [ref=f1e167]':
+            - generic [ref=f1e168]:
+              - generic [ref=f1e170]:
+                - combobox "Implementation model for Cursor Agent CLI" [ref=f1e171]
+                - generic [aria-hidden] [ref=f1e172] [cursor=pointer]
+              - generic [ref=f1e173]: "Inherited: gpt-6.2-sol-with-a-long-inherited-name, from Cursor's default in Model lists."
+            - generic "This CLI has no thinking-level option; it runs at its default effort." [ref=f1e175]: No thinking level
+          - 'cell "Inherited: gpt-6.2-sol-with-a-long-inherited-name, from Cursor''s default in Model lists. No thinking level" [ref=f1e176]':
+            - generic [ref=f1e177]:
+              - generic [ref=f1e179]:
+                - combobox "Verification model for Cursor Agent CLI" [ref=f1e180]
+                - generic [aria-hidden] [ref=f1e181] [cursor=pointer]
+              - generic [ref=f1e182]: "Inherited: gpt-6.2-sol-with-a-long-inherited-name, from Cursor's default in Model lists."
+            - generic "This CLI has no thinking-level option; it runs at its default effort." [ref=f1e184]: No thinking level
+    - generic [ref=f1e185]:
+      - checkbox "No enabled CLI can incur extra usage charges" [checked] [ref=f1e186]
+      - generic [ref=f1e187]: No enabled CLI can incur extra usage charges
+      - generic [ref=f1e188]: · User setting. Unchecking stops all AI dispatch.
+  - generic [ref=f1e189]:
+    - generic [ref=f1e190]:
+      - heading "Model lists" [level=2] [ref=f1e191]
+      - generic [ref=f1e192]: User settings, shared by every project
+      - button "Populate Agent CLI Models and Thinking Levels" [ref=f1e193] [cursor=pointer]
+    - generic [ref=f1e194]:
+      - generic [aria-hidden] [ref=f1e195]:
+        - generic [ref=f1e196]: CLI
+        - generic [ref=f1e197]: Default model
+        - generic [ref=f1e198]: Default thinking level
+      - generic [ref=f1e199]:
+        - generic "Copilot CLI" [ref=f1e200]: Copilot
+        - generic [ref=f1e203]:
+          - combobox "Default model for Copilot CLI" [ref=f1e204]: auto
+          - generic [aria-hidden] [ref=f1e205] [cursor=pointer]
+        - generic [ref=f1e207]:
+          - combobox "Default thinking level for Copilot CLI" [ref=f1e208]: low
+          - generic [aria-hidden] [ref=f1e209] [cursor=pointer]
+        - 'button "Copilot CLI: 2 models" [ref=f1e210] [cursor=pointer]': ▸ 2 models
+      - generic [ref=f1e211]:
+        - generic "Codex CLI" [ref=f1e212]: Codex
+        - generic [ref=f1e215]:
+          - combobox "Default model for Codex CLI" [ref=f1e216]: auto
+          - generic [aria-hidden] [ref=f1e217] [cursor=pointer]
+        - generic [ref=f1e219]:
+          - combobox "Default thinking level for Codex CLI" [ref=f1e220]: low
+          - generic [aria-hidden] [ref=f1e221] [cursor=pointer]
+        - 'button "Codex CLI: 2 models" [ref=f1e222] [cursor=pointer]': ▸ 2 models
+      - generic [ref=f1e223]:
+        - generic "Cursor Agent CLI" [ref=f1e224]: Cursor
+        - generic [ref=f1e227]:
+          - combobox "Default model for Cursor Agent CLI" [ref=f1e228]: auto
+          - generic [aria-hidden] [ref=f1e229] [cursor=pointer]
+        - generic [ref=f1e230]: No thinking level
+        - 'button "Cursor Agent CLI: 2 models" [ref=f1e231] [cursor=pointer]': ▸ 2 models
