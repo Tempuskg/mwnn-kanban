@@ -13,7 +13,7 @@ import {
   wireStageOverrideAutoSave,
   type StageFieldDraft,
 } from './agentCliModelsStageAutoSave';
-import { closeNamePicker, wireNamePicker } from './namePicker';
+import { closeNamePicker, namePickerContent, wireNamePicker } from './namePicker';
 
 declare function acquireVsCodeApi(): { postMessage(message: AgentCliSettingsPanelMessage): void };
 const host = acquireVsCodeApi();
@@ -85,82 +85,348 @@ function inputField(id: string, label: string, suggestions: readonly string[], v
   return { wrapper, input };
 }
 
-function providerList(provider: AgentCliSettingsPanelProvider, list: AgentCliPanelList): HTMLElement {
+type ProviderId = AgentCliSettingsPanelProvider['id'];
+
+/** Providers whose model lists are open, kept across renders. */
+const openProviders = new Set<ProviderId>();
+/** Filter text of each open list, by list key, kept across renders. */
+const listFilters = new Map<string, string>();
+/** Default names posted to the host, by summary field id, until the state that answers them. */
+const postedDefaults = new Map<string, string>();
+/** The last state, so opening a list can rebuild the page without the host. */
+let lastState: AgentCliSettingsPanelState | undefined;
+
+function listNoun(list: AgentCliPanelList): string {
+  return list === 'models' ? 'model' : 'thinking level';
+}
+
+function listEdit(
+  provider: AgentCliSettingsPanelProvider,
+  list: AgentCliPanelList,
+  action: 'add' | 'remove' | 'makeDefault' | 'clear',
+  name: string,
+): void {
+  send({ type: 'settingsListEdit', provider: provider.id, list, action, name });
+}
+
+/** The first listed name is the default; choosing another, or typing a new one, makes it the default. */
+function defaultField(provider: AgentCliSettingsPanelProvider, list: AgentCliPanelList, kept: ReadonlyMap<string, string>): HTMLElement {
   const models = list === 'models';
   const names = models ? provider.models : provider.thinkingLevels;
   const suggested = models ? provider.suggestedModels : provider.suggestedThinkingLevels;
-  const section = element('div');
-  section.className = 'provider-list';
-  section.append(element('h4', models ? 'Models' : 'Thinking levels'));
-  if (!models && !provider.thinkingApplied) {
-    const note = element('p', 'Not applied by this CLI. Cursor runs at its default effort.');
-    note.className = 'muted';
-    section.append(note);
-  }
-  const edit = (action: 'add' | 'remove' | 'makeDefault' | 'clear', name: string): void => send({
-    type: 'settingsListEdit', provider: provider.id, list, action, name,
+  const id = `${provider.id}-default-${list}`;
+  const saved = names[0] ?? '';
+  const wrapper = element('div');
+  wrapper.className = 'default-field';
+  const input = element('input');
+  input.id = id;
+  input.type = 'text';
+  input.value = kept.get(id) ?? saved;
+  input.placeholder = 'CLI default';
+  input.setAttribute('aria-label', `Default ${listNoun(list)} for ${provider.label}`);
+  input.dataset['defaultDraft'] = 'true';
+  input.dataset['saved'] = saved;
+  wrapper.append(input);
+  wireNamePicker(input, [...names, ...suggested]);
+  const commit = (): void => {
+    const name = input.value.trim();
+    if (rendering || name === '' || name === saved || postedDefaults.get(id) === name) {
+      return;
+    }
+    postedDefaults.set(id, name);
+    // makeDefault inserts a name that is not listed.
+    listEdit(provider, list, 'makeDefault', name);
+  };
+  input.addEventListener('change', commit);
+  input.addEventListener('keydown', (event) => {
+    // The picker handles Enter while open; a closed picker saves what was typed.
+    if (event.key === 'Enter' && input.getAttribute('aria-expanded') !== 'true') {
+      event.preventDefault();
+      commit();
+    }
   });
-  const fieldId = `${provider.id}-${list}`;
-  const removeId = (name: string): string => `${fieldId}-remove-${name}`;
-  const defaultId = (name: string): string => `${fieldId}-default-${name}`;
-  if (names.length === 0) {
-    section.append(element('p', `No ${models ? 'models' : 'thinking levels'} listed. This CLI runs at its own default.`));
-  } else {
-    const entries = element('ol');
-    for (const [index, name] of names.entries()) {
-      const row = element('li');
-      const label = element('span', name);
-      label.className = 'entry-name';
-      row.append(label);
-      if (index === 0) {
-        const badge = element('span', models ? 'Default' : 'In use');
-        badge.className = 'badge';
-        row.append(badge);
-      } else {
-        // The promoted name moves to the top; the button now in this place
-        // belongs to the name that was above it.
-        const above = names[index - 1] ?? name;
-        const promote = button(defaultId(name), models ? 'Make default' : 'Set', () => edit('makeDefault', name), [
-          defaultId(above), removeId(name),
-        ]);
-        promote.setAttribute('aria-label', `${models ? 'Make default model' : 'Set thinking level'} ${name}`);
-        row.append(promote);
-      }
-      const next = names[index + 1];
-      const previous = names[index - 1];
-      const remove = button(removeId(name), 'Remove', () => edit('remove', name), [
-        ...next === undefined ? [] : [removeId(next)],
-        ...previous === undefined ? [] : [removeId(previous)],
-        fieldId,
-      ]);
-      remove.className = 'secondary';
-      remove.setAttribute('aria-label', `Remove ${models ? 'model' : 'thinking level'} ${name}`);
-      row.append(remove);
-      entries.append(row);
-    }
-    section.append(entries);
+  return wrapper;
+}
+
+function summaryRow(provider: AgentCliSettingsPanelProvider, kept: ReadonlyMap<string, string>): HTMLElement {
+  const row = element('div');
+  row.className = 'list-row';
+  const name = element('div', provider.label);
+  name.className = 'list-cli';
+  const thinking = provider.thinkingApplied ? defaultField(provider, 'thinkingLevels', kept) : element('div', 'No thinking level');
+  if (!provider.thinkingApplied) {
+    thinking.className = 'muted';
   }
-  const form = element('form');
-  const field = inputField(fieldId, models ? 'Add model' : 'Thinking level', [...names, ...suggested]);
-  field.input.dataset['draft'] = 'true';
-  form.append(field.wrapper, button(`${fieldId}-add`, models ? 'Add model' : 'Add suggestion', () => edit('add', field.input.value)));
-  if (!models) {
-    form.append(button(`${fieldId}-set`, 'Set level', () => edit('makeDefault', field.input.value)));
-    if (names.length > 0) {
-      form.append(button(`${fieldId}-clear`, 'Clear', () => edit('clear', ''), [fieldId]));
+  const open = openProviders.has(provider.id);
+  const count = `${provider.models.length} ${provider.models.length === 1 ? 'model' : 'models'}`;
+  const toggle = button(`${provider.id}-toggle`, `${open ? '▾' : '▸'} ${count}`, () => {
+    if (openProviders.has(provider.id)) {
+      openProviders.delete(provider.id);
+    } else {
+      openProviders.add(provider.id);
     }
+    if (lastState) {
+      render(lastState);
+    }
+  });
+  toggle.className = 'link';
+  toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+  toggle.setAttribute('aria-label', `${provider.label}: ${count}`);
+  if (open) {
+    toggle.setAttribute('aria-controls', `${provider.id}-lists`);
+  }
+  row.append(name, defaultField(provider, 'models', kept), thinking, toggle);
+  return row;
+}
+
+function listPanel(provider: AgentCliSettingsPanelProvider): HTMLElement {
+  const panel = element('div');
+  panel.className = 'list-panel';
+  panel.id = `${provider.id}-lists`;
+  panel.append(nameList(provider, 'models'));
+  const thinking = element('div');
+  thinking.className = 'list-panel-thinking';
+  if (!provider.thinkingApplied) {
+    const note = element('p', 'This CLI has no thinking-level option. Cursor runs at its default effort.');
+    note.className = 'muted';
+    thinking.append(note);
+  }
+  if (provider.thinkingApplied || provider.thinkingLevels.length > 0) {
+    thinking.append(nameList(provider, 'thinkingLevels'));
+  }
+  panel.append(thinking);
+  return panel;
+}
+
+interface ListRow {
+  readonly cells: readonly HTMLElement[];
+  readonly name: string;
+  readonly remove: string | undefined;
+}
+
+/**
+ * A filterable list in a fixed-height box. Its rows are one Tab stop: arrow
+ * keys move between rows and their actions, which show on the active row.
+ */
+function nameList(provider: AgentCliSettingsPanelProvider, list: AgentCliPanelList): HTMLElement {
+  const models = list === 'models';
+  const names = models ? provider.models : provider.thinkingLevels;
+  const suggested = models ? provider.suggestedModels : provider.suggestedThinkingLevels;
+  const noun = listNoun(list);
+  const key = `${provider.id}-${list}`;
+  const wrapper = element('div');
+  wrapper.className = 'name-list';
+  const filter = element('input');
+  filter.id = `${key}-filter`;
+  filter.type = 'text';
+  filter.autocomplete = 'off';
+  filter.placeholder = `Filter or add a ${noun}`;
+  filter.value = listFilters.get(key) ?? '';
+  filter.setAttribute('aria-label', `Filter or add ${provider.label} ${noun}s`);
+  const grid = element('div');
+  grid.id = `${key}-list`;
+  grid.className = 'name-list-rows';
+  grid.setAttribute('role', 'grid');
+  grid.setAttribute('aria-label', `${provider.label} ${noun}s`);
+  filter.setAttribute('aria-controls', grid.id);
+  const status = element('p');
+  status.className = 'muted name-list-status';
+  status.setAttribute('aria-live', 'polite');
+  let rows: ListRow[] = [];
+  let current: HTMLElement | undefined;
+
+  const setCurrent = (cell: HTMLElement | undefined): void => {
+    if (current && current !== cell) {
+      current.tabIndex = -1;
+    }
+    current = cell;
+    if (cell) {
+      cell.tabIndex = 0;
+    }
+  };
+
+  const focusCell = (cell: HTMLElement | undefined): void => {
+    if (cell) {
+      setCurrent(cell);
+      cell.focus();
+    }
+  };
+
+  const listedRow = (name: string): { readonly row: HTMLElement; readonly entry: ListRow } => {
+    const row = element('div');
+    const cell = element('div');
+    cell.id = `${key}-item-${name}`;
+    cell.append(element('span', name));
+    if (names[0] === name) {
+      const badge = element('span', models ? 'Default' : 'In use');
+      badge.className = 'badge';
+      cell.append(badge);
+    }
+    const actions = element('div');
+    const cells: HTMLElement[] = [cell];
+    if (names[0] !== name) {
+      const promoteId = `${key}-default-${name}`;
+      const promote = button(promoteId, models ? 'Make default' : 'Use', () => {
+        focusFallbacks.set(promoteId, [cell.id]);
+        listEdit(provider, list, 'makeDefault', name);
+      });
+      promote.setAttribute('aria-label', `${models ? 'Make default model' : 'Use thinking level'} ${name}`);
+      actions.append(promote);
+      cells.push(promote);
+    }
+    const removeId = `${key}-remove-${name}`;
+    const remove = button(removeId, 'Remove', () => {
+      // The next visible row takes this row's place, then the previous one.
+      const at = rows.findIndex((entry) => entry.remove === removeId);
+      const next = rows.slice(at + 1).find((entry) => entry.remove !== undefined)?.remove;
+      const previous = rows.slice(0, Math.max(0, at)).reverse().find((entry) => entry.remove !== undefined)?.remove;
+      focusFallbacks.set(removeId, [
+        ...next === undefined ? [] : [next],
+        ...previous === undefined ? [] : [previous],
+        filter.id,
+      ]);
+      listEdit(provider, list, 'remove', name);
+    });
+    remove.setAttribute('aria-label', `Remove ${noun} ${name}`);
+    actions.append(remove);
+    cells.push(remove);
+    row.append(cell, actions);
+    return { row, entry: { cells, name, remove: removeId } };
+  };
+
+  const offerRow = (name: string): { readonly row: HTMLElement; readonly entry: ListRow } => {
+    const row = element('div');
+    const cell = element('div');
+    const addId = `${key}-add-${name}`;
+    const add = button(addId, `Add “${name}”`, () => {
+      focusFallbacks.set(addId, [`${key}-item-${name}`, filter.id]);
+      listEdit(provider, list, 'add', name);
+    });
+    add.setAttribute('aria-label', `Add ${noun} ${name}`);
+    cell.append(add);
+    row.append(cell, element('div'));
+    return { row, entry: { cells: [add], name, remove: undefined } };
+  };
+
+  const fill = (): void => {
+    const text = filter.value.trim();
+    const needle = text.toLowerCase();
+    const shown = namePickerContent(names, text).names;
+    // A typed name that is not listed, then bundled suggestions not listed yet, can be added.
+    const offers = [...new Set([
+      ...text !== '' && !names.includes(text) ? [text] : [],
+      ...suggested.filter((name) => !names.includes(name) && name.toLowerCase().includes(needle)),
+    ])];
+    rows = [];
+    current = undefined;
+    const nodes: HTMLElement[] = [];
+    for (const built of [...offers.map(offerRow), ...shown.map(listedRow)]) {
+      built.row.className = 'name-row';
+      built.row.setAttribute('role', 'row');
+      for (const [index, cell] of Array.from(built.row.children).entries()) {
+        cell.setAttribute('role', 'gridcell');
+        cell.className = index === 0 ? 'name-cell' : 'name-actions';
+      }
+      for (const cell of built.entry.cells) {
+        cell.tabIndex = -1;
+      }
+      rows.push(built.entry);
+      nodes.push(built.row);
+    }
+    grid.replaceChildren(...nodes);
+    setCurrent(rows[0]?.cells[0]);
+    if (nodes.length === 0) {
+      const empty = element('p', names.length === 0 ? `No ${noun}s listed. This CLI runs at its own default.` : `No ${noun} matches.`);
+      empty.className = 'muted name-list-empty';
+      grid.append(empty);
+    }
+    status.textContent = text === '' ? `${names.length} listed` : `${shown.length} of ${names.length} match`;
+  };
+
+  grid.addEventListener('focusin', (event) => {
+    const target = event.target;
+    if (target instanceof HTMLElement && rows.some((row) => row.cells.includes(target))) {
+      setCurrent(target);
+    }
+  });
+  grid.addEventListener('keydown', (event) => {
+    const target = event.target instanceof HTMLElement ? event.target : undefined;
+    const rowIndex = target ? rows.findIndex((row) => row.cells.includes(target)) : -1;
+    const row = rows[rowIndex];
+    if (!target || !row) {
+      return;
+    }
+    const column = row.cells.indexOf(target);
+    const cellAt = (index: number): HTMLElement | undefined => {
+      const cells = rows[index]?.cells ?? [];
+      return cells[Math.min(column, cells.length - 1)];
+    };
+    switch (event.key) {
+      case 'ArrowDown':
+        focusCell(cellAt(Math.min(rows.length - 1, rowIndex + 1)));
+        break;
+      case 'ArrowUp':
+        if (rowIndex === 0) {
+          filter.focus();
+        } else {
+          focusCell(cellAt(rowIndex - 1));
+        }
+        break;
+      case 'ArrowRight':
+        focusCell(row.cells[Math.min(row.cells.length - 1, column + 1)]);
+        break;
+      case 'ArrowLeft':
+        focusCell(row.cells[Math.max(0, column - 1)]);
+        break;
+      case 'Home':
+        focusCell(cellAt(0));
+        break;
+      case 'End':
+        focusCell(cellAt(rows.length - 1));
+        break;
+      case 'Delete':
+        if (row.remove !== undefined) {
+          document.getElementById(row.remove)?.click();
+        }
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+  });
+  filter.addEventListener('input', () => {
+    listFilters.set(key, filter.value);
+    fill();
+  });
+  filter.addEventListener('keydown', (event) => {
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      focusCell(rows[0]?.cells[0]);
+    } else if (event.key === 'Enter') {
+      event.preventDefault();
+      const text = filter.value.trim();
+      if (text !== '' && !names.includes(text)) {
+        focusFallbacks.set(filter.id, [`${key}-item-${text}`]);
+        listEdit(provider, list, 'add', text);
+      }
+    } else if (event.key === 'Escape' && filter.value !== '') {
+      event.preventDefault();
+      filter.value = '';
+      listFilters.set(key, '');
+      fill();
+    }
+  });
+  fill();
+  wrapper.append(filter, grid, status);
+  if (!models && names.length > 0) {
+    const clear = element('div');
+    clear.className = 'name-list-clear';
     const note = element('p', 'Clear removes these levels for every project; the CLI default then applies.');
     note.className = 'muted';
-    form.append(note);
+    clear.append(button(`${key}-clear`, 'Clear', () => listEdit(provider, list, 'clear', ''), [filter.id]), note);
+    wrapper.append(clear);
   }
-  form.addEventListener('submit', (event) => {
-    event.preventDefault();
-    edit(models ? 'add' : 'makeDefault', field.input.value);
-  });
-  const hint = element('p', suggested.length > 0 ? `Bundled suggestions: ${suggested.join(', ')}. You can type any name.` : 'You can type any name.');
-  hint.className = 'muted';
-  section.append(form, hint);
-  return section;
+  return wrapper;
 }
 
 function cliAccessSection(current: AgentCliSettingsPanelState): HTMLElement {
@@ -263,6 +529,10 @@ function restorePlace(place: Place): void {
     if (document.activeElement !== target) {
       continue;
     }
+    if (target.closest('.name-list-rows')) {
+      // Keep the focused row in view inside its list; the page scroll is restored below.
+      target.scrollIntoView({ block: 'nearest' });
+    }
     if (index === 0 && place.selection && target instanceof HTMLInputElement) {
       target.setSelectionRange(place.selection.start, place.selection.end, place.selection.direction);
     }
@@ -343,11 +613,7 @@ function render(current: AgentCliSettingsPanelState): void {
   if (!root) {
     return;
   }
-  const drafts = new Map<string, string>();
-  // List drafts belong to the User lists, so they survive a scope change; stage
-  // drafts belong to the scope they were typed in.
-  root.querySelectorAll<HTMLInputElement>('input[data-draft]')
-    .forEach((input) => drafts.set(input.id, input.value));
+  // Stage drafts belong to the scope they were typed in.
   const stageDrafts = new Map<string, StageFieldDraft>();
   if (renderedScope === current.scope) {
     root.querySelectorAll<HTMLInputElement>('input[data-stage-draft]').forEach((input) => {
@@ -362,15 +628,27 @@ function render(current: AgentCliSettingsPanelState): void {
     postedStage.clear();
   }
   renderedScope = current.scope;
+  // Keep default text still being typed, and text a refused edit was given.
+  const keptDefaults = new Map<string, string>();
+  root.querySelectorAll<HTMLInputElement>('input[data-default-draft]').forEach((input) => {
+    const typed = input.value;
+    if (typed !== (input.dataset['saved'] ?? '') && (typed !== postedDefaults.get(input.id) || current.error !== null)) {
+      keptDefaults.set(input.id, typed);
+    }
+  });
+  postedDefaults.clear();
+  lastState = current;
+  const listScroll = new Map<string, number>();
+  root.querySelectorAll<HTMLElement>('.name-list-rows').forEach((grid) => listScroll.set(grid.id, grid.scrollTop));
   const place = capturePlace();
   rendering = true;
   try {
     closeNamePicker();
     focusFallbacks = new Map();
     root.replaceChildren();
-    build(root, current, stageDrafts);
-    root.querySelectorAll<HTMLInputElement>('input[data-draft]').forEach((input) => {
-      input.value = drafts.get(input.id) ?? '';
+    build(root, current, stageDrafts, keptDefaults);
+    root.querySelectorAll<HTMLElement>('.name-list-rows').forEach((grid) => {
+      grid.scrollTop = listScroll.get(grid.id) ?? 0;
     });
     restorePlace(place);
   } finally {
@@ -378,7 +656,12 @@ function render(current: AgentCliSettingsPanelState): void {
   }
 }
 
-function build(page: HTMLElement, current: AgentCliSettingsPanelState, stageDrafts: ReadonlyMap<string, StageFieldDraft>): void {
+function build(
+  page: HTMLElement,
+  current: AgentCliSettingsPanelState,
+  stageDrafts: ReadonlyMap<string, StageFieldDraft>,
+  keptDefaults: ReadonlyMap<string, string>,
+): void {
   if (current.error) {
     // Fixed to the top of the window, so it shows without scrolling or taking focus.
     const error = element('p', current.error);
@@ -405,27 +688,34 @@ function build(page: HTMLElement, current: AgentCliSettingsPanelState, stageDraf
   page.append(scopeRow, cliAccessSection(current), stageSection(current, stageDrafts));
   const lists = element('section');
   lists.className = 'user-lists';
-  lists.append(
-    element('h2', 'Models and thinking levels'),
-    element('p', 'Saved to your User settings, so these lists apply to every project. The scope selected above does not affect them.'),
-  );
+  const header = element('div');
+  header.className = 'list-header';
+  const note = element('span', 'User settings, shared by every project');
+  note.className = 'muted';
   const populate = button('populate', 'Populate Agent CLI Models and Thinking Levels', () => {
     populating = true;
     send({ type: 'settingsPopulate' });
     populate.disabled = true;
   });
+  // The only primary button on the page.
+  populate.className = 'primary';
   populate.disabled = populating;
-  lists.append(populate);
-  page.append(lists);
-  const providers = element('div');
-  providers.className = 'providers';
+  header.append(element('h2', 'Model lists'), note, populate);
+  const table = element('div');
+  table.className = 'list-table';
+  const heading = element('div');
+  heading.className = 'list-row list-heading';
+  heading.setAttribute('aria-hidden', 'true');
+  heading.append(element('span', 'CLI'), element('span', 'Default model'), element('span', 'Default thinking level'), element('span'));
+  table.append(heading);
   for (const provider of current.providers) {
-    const section = element('section');
-    section.className = 'provider';
-    section.append(element('h3', provider.label), providerList(provider, 'models'), providerList(provider, 'thinkingLevels'));
-    providers.append(section);
+    table.append(summaryRow(provider, keptDefaults));
+    if (openProviders.has(provider.id)) {
+      table.append(listPanel(provider));
+    }
   }
-  page.append(providers);
+  lists.append(header, table);
+  page.append(lists);
 }
 
 window.addEventListener('message', (event: MessageEvent<AgentCliSettingsPanelState>) => {
