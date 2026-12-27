@@ -26,7 +26,7 @@ h3, h4 { font-size: 14px; }
 .stage-label { display: none; }
 .stage-field { display: flex; flex-wrap: wrap; align-items: center; min-width: 0; min-height: 28px; border-left: 2px solid transparent; }
 .stage-field + .stage-field { margin-top: 4px; }
-.stage-field.own { border-left-color: var(--vscode-settings-modifiedItemIndicator, var(--vscode-focusBorder)); }
+.stage-field.own { border-left-color: var(--vscode-textLink-foreground); }
 .stage-field form { flex: 1; min-width: 0; margin: 0; }
 .stage-field input { width: 100%; padding: 4px 6px; }
 .stage-field input::placeholder { color: var(--vscode-descriptionForeground); font-style: italic; opacity: 1; }
