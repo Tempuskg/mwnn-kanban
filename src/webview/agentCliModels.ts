@@ -134,7 +134,7 @@ function defaultField(provider: AgentCliSettingsPanelProvider, list: AgentCliPan
 function summaryRow(provider: AgentCliSettingsPanelProvider, kept: ReadonlyMap<string, string>): HTMLElement {
   const row = element('div');
   row.className = 'list-row';
-  const name = element('div', provider.label);
+  const name = cliName(provider.id, provider.label);
   name.className = 'list-cli';
   const thinking = provider.thinkingApplied ? defaultField(provider, 'thinkingLevels', kept) : element('div', 'No thinking level');
   if (!provider.thinkingApplied) {
