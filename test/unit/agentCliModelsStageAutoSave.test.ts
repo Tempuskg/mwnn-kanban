@@ -84,7 +84,7 @@ suite('Agent CLI Models stage override auto-save', () => {
     assert.deepEqual(posted, [stageSetMessage('gpt-5-codex')]);
   });
 
-  test('datalist change posts the same settingsStageEdit set message', () => {
+  test('picker change posts the same settingsStageEdit set message', () => {
     const posted: AgentCliSettingsPanelMessage[] = [];
     const input = fakeInput('old');
     const form = fakeForm();

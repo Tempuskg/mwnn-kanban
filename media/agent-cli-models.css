@@ -29,5 +29,10 @@ button.secondary { background: var(--vscode-button-secondaryBackground); color: 
 button:disabled, input:disabled, select:disabled { opacity: 0.6; cursor: wait; }
 button:focus-visible, input:focus, select:focus { outline: 1px solid var(--vscode-focusBorder); outline-offset: 2px; }
 .inherited { color: var(--vscode-descriptionForeground); font-style: italic; overflow-wrap: anywhere; }
+.name-picker { position: relative; }
+.name-picker-list { position: absolute; top: calc(100% + 4px); left: 0; right: 0; z-index: 5; box-sizing: border-box; max-height: 240px; overflow-y: auto; background: var(--vscode-dropdown-background, var(--vscode-input-background)); color: var(--vscode-dropdown-foreground, var(--vscode-input-foreground)); border: 1px solid var(--vscode-dropdown-border, var(--vscode-input-border, transparent)); box-shadow: 0 2px 8px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.3)); }
+.name-picker-option { padding: 6px 8px; cursor: pointer; overflow-wrap: anywhere; }
+.name-picker-option:hover, .name-picker-option.active { background: var(--vscode-list-hoverBackground, var(--vscode-list-inactiveSelectionBackground)); color: var(--vscode-list-hoverForeground, inherit); }
+.name-picker-empty { margin: 0; padding: 6px 8px; color: var(--vscode-descriptionForeground); }
 .error { padding: 12px; color: var(--vscode-errorForeground); border: 1px solid var(--vscode-inputValidation-errorBorder); background: var(--vscode-inputValidation-errorBackground); }
 .error-bar { position: fixed; top: 0; left: 0; right: 0; z-index: 10; margin: 0; background: linear-gradient(var(--vscode-inputValidation-errorBackground), var(--vscode-inputValidation-errorBackground)), var(--vscode-editor-background); box-shadow: 0 2px 6px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.3)); }

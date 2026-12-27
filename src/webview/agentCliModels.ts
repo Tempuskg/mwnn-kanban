@@ -13,6 +13,7 @@ import {
   wireStageOverrideAutoSave,
   type StageFieldDraft,
 } from './agentCliModelsStageAutoSave';
+import { closeNamePicker, wireNamePicker } from './namePicker';
 
 declare function acquireVsCodeApi(): { postMessage(message: AgentCliSettingsPanelMessage): void };
 const host = acquireVsCodeApi();
@@ -79,15 +80,8 @@ function inputField(id: string, label: string, suggestions: readonly string[], v
   input.type = 'text';
   input.value = value;
   input.autocomplete = 'off';
-  const choices = element('datalist');
-  choices.id = `${id}-suggestions`;
-  input.setAttribute('list', choices.id);
-  for (const name of [...new Set(suggestions)]) {
-    const option = element('option');
-    option.value = name;
-    choices.append(option);
-  }
-  wrapper.append(caption, input, choices);
+  wrapper.append(caption, input);
+  wireNamePicker(input, suggestions);
   return { wrapper, input };
 }
 
@@ -371,6 +365,7 @@ function render(current: AgentCliSettingsPanelState): void {
   const place = capturePlace();
   rendering = true;
   try {
+    closeNamePicker();
     focusFallbacks = new Map();
     root.replaceChildren();
     build(root, current, stageDrafts);

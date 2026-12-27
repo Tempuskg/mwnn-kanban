@@ -18,7 +18,7 @@ export interface StageOverrideAutoSaveForm {
 }
 
 /**
- * Persist a stage model/thinking override on blur, datalist change, or Enter.
+ * Persist a stage model/thinking override on blur, picker change, or Enter.
  * Skips no-ops (unchanged vs owned) and duplicate posts when change is followed by blur.
  */
 export function wireStageOverrideAutoSave(
