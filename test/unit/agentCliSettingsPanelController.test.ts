@@ -529,4 +529,154 @@ suite('Agent CLI settings panel host bridge', () => {
     assert.equal(isAgentCliInstalledForSettingsPanel('codex', installed), false);
   });
 
+  test('unset stage cells carry the fallback model, thinking level and source', async () => {
+    const f = fixture();
+    f.settings.agentCliModels = { globalValue: { codex: ['gpt-5', 'gpt-5-mini'] } };
+    f.settings.agentCliThinkingLevels = { globalValue: { codex: ['high', 'low'] } };
+    f.settings.agentCliStageModels = { globalValue: { definition: { codex: 'user-stage-model' } } };
+    f.settings.agentCliStageThinkingLevels = { globalValue: { definition: { codex: 'user-stage-level' } } };
+    await f.handle({ type: 'settingsReady' });
+
+    const definition = f.state().stages.find((s) => s.id === 'definition' && s.provider === 'codex');
+    assert.equal(definition?.model, null);
+    assert.equal(definition?.thinkingLevel, null);
+    assert.equal(definition?.fallbackModel, 'user-stage-model');
+    assert.equal(definition?.fallbackModelSource, 'user-stage');
+    assert.equal(definition?.fallbackThinkingLevel, 'user-stage-level');
+    assert.equal(definition?.fallbackThinkingLevelSource, 'user-stage');
+    assert.equal(definition?.inheritedModel, 'user-stage-model');
+    assert.equal(definition?.inheritedThinkingLevel, 'user-stage-level');
+
+    const implementation = f.state().stages.find((s) => s.id === 'implementation' && s.provider === 'codex');
+    assert.equal(implementation?.fallbackModel, 'gpt-5');
+    assert.equal(implementation?.fallbackModelSource, 'cli-default');
+    assert.equal(implementation?.fallbackThinkingLevel, 'high');
+    assert.equal(implementation?.fallbackThinkingLevelSource, 'cli-default');
+    assert.equal(implementation?.inheritedModel, null);
+    assert.equal(implementation?.inheritedThinkingLevel, null);
+
+    const copilot = f.state().stages.find((s) => s.id === 'implementation' && s.provider === 'copilot');
+    assert.equal(copilot?.fallbackModel, null);
+    assert.equal(copilot?.fallbackModelSource, 'none');
+    assert.equal(copilot?.fallbackThinkingLevel, null);
+    assert.equal(copilot?.fallbackThinkingLevelSource, 'none');
+  });
+
+  test('Workspace scope still posts a fallback when that scope already has a value', async () => {
+    const f = fixture();
+    f.settings.agentCliModels = { globalValue: { codex: ['cli-default'] } };
+    f.settings.agentCliStageModels = {
+      globalValue: { implementation: { codex: 'user-stage' } },
+      workspaceValue: { implementation: { codex: 'workspace-model' } },
+    };
+    await f.handle({ type: 'settingsReady' });
+    const cell = f.state().stages.find((s) => s.id === 'implementation' && s.provider === 'codex');
+    assert.equal(cell?.model, 'workspace-model');
+    assert.equal(cell?.inheritedModel, null);
+    assert.equal(cell?.fallbackModel, 'user-stage');
+    assert.equal(cell?.fallbackModelSource, 'user-stage');
+    assert.equal(cell?.workspaceOverridesModel, false);
+  });
+
+  test('User scope marks a Workspace value that wins over the User one', async () => {
+    const f = fixture();
+    f.settings.agentCliStageModels = {
+      globalValue: { implementation: { codex: 'user-model' } },
+      workspaceValue: { implementation: { codex: 'workspace-model' } },
+    };
+    f.settings.agentCliStageThinkingLevels = {
+      globalValue: { implementation: { codex: 'user-level' } },
+      workspaceValue: { implementation: { codex: 'workspace-level' } },
+    };
+    await f.handle({ type: 'settingsScope', scope: 'user' });
+    const cell = f.state().stages.find((s) => s.id === 'implementation' && s.provider === 'codex');
+    assert.equal(cell?.model, 'user-model');
+    assert.equal(cell?.thinkingLevel, 'user-level');
+    assert.equal(cell?.workspaceOverridesModel, true);
+    assert.equal(cell?.workspaceOverridesThinkingLevel, true);
+    assert.equal(cell?.fallbackModel, null);
+    assert.equal(cell?.fallbackModelSource, 'none');
+    assert.equal(cell?.fallbackThinkingLevel, null);
+    assert.equal(cell?.fallbackThinkingLevelSource, 'none');
+  });
+
+  test('Cursor fallbacks and ignored models follow each usage pool', async () => {
+    const f = fixture();
+    f.settings.agentCliModels = {
+      globalValue: {
+        cursor: ['claude-opus-5', 'composer-2'],
+        'cursor-other': ['auto', 'claude-sonnet-4'],
+      },
+    };
+    f.settings.agentCliStageModels = {
+      workspaceValue: {
+        definition: { cursor: 'claude-opus-5', 'cursor-other': 'auto' },
+        implementation: { cursor: 'composer-2', 'cursor-other': 'claude-sonnet-4' },
+      },
+    };
+    await f.handle({ type: 'settingsReady' });
+
+    const cursorUnset = f.state().stages.find((s) => s.id === 'triage' && s.provider === 'cursor');
+    assert.equal(cursorUnset?.fallbackModel, 'composer-2');
+    assert.equal(cursorUnset?.fallbackModelSource, 'cli-default');
+    assert.equal(cursorUnset?.modelIgnoredByCursorPool, false);
+
+    const otherUnset = f.state().stages.find((s) => s.id === 'triage' && s.provider === 'cursor-other');
+    assert.equal(otherUnset?.fallbackModel, 'claude-sonnet-4');
+    assert.equal(otherUnset?.fallbackModelSource, 'cli-default');
+
+    const cursorIgnored = f.state().stages.find((s) => s.id === 'definition' && s.provider === 'cursor');
+    assert.equal(cursorIgnored?.model, 'claude-opus-5');
+    assert.equal(cursorIgnored?.modelIgnoredByCursorPool, true);
+
+    const otherIgnored = f.state().stages.find((s) => s.id === 'definition' && s.provider === 'cursor-other');
+    assert.equal(otherIgnored?.model, 'auto');
+    assert.equal(otherIgnored?.modelIgnoredByCursorPool, true);
+
+    const cursorKept = f.state().stages.find((s) => s.id === 'implementation' && s.provider === 'cursor');
+    assert.equal(cursorKept?.model, 'composer-2');
+    assert.equal(cursorKept?.modelIgnoredByCursorPool, false);
+
+    const otherKept = f.state().stages.find((s) => s.id === 'implementation' && s.provider === 'cursor-other');
+    assert.equal(otherKept?.model, 'claude-sonnet-4');
+    assert.equal(otherKept?.modelIgnoredByCursorPool, false);
+  });
+
+  test('Cursor Auto floors at auto and Cursor Other stays none when no pool model is listed', async () => {
+    const f = fixture();
+    await f.handle({ type: 'settingsReady' });
+    const cursor = f.state().stages.find((s) => s.provider === 'cursor');
+    assert.equal(cursor?.fallbackModel, 'auto');
+    assert.equal(cursor?.fallbackModelSource, 'cli-default');
+    const other = f.state().stages.find((s) => s.provider === 'cursor-other');
+    assert.equal(other?.fallbackModel, null);
+    assert.equal(other?.fallbackModelSource, 'none');
+  });
+
+  test('a pool-mismatched Workspace model does not win over User, and matching models still win', async () => {
+    const f = fixture();
+    f.settings.agentCliStageModels = {
+      globalValue: { implementation: { cursor: 'composer-2', 'cursor-other': 'claude-sonnet-4' } },
+      workspaceValue: { implementation: { cursor: 'claude-opus-5', 'cursor-other': 'auto' } },
+    };
+    await f.handle({ type: 'settingsScope', scope: 'user' });
+    const cursor = f.state().stages.find((s) => s.id === 'implementation' && s.provider === 'cursor');
+    assert.equal(cursor?.model, 'composer-2');
+    assert.equal(cursor?.workspaceOverridesModel, false);
+    assert.equal(cursor?.modelIgnoredByCursorPool, false);
+    const other = f.state().stages.find((s) => s.id === 'implementation' && s.provider === 'cursor-other');
+    assert.equal(other?.model, 'claude-sonnet-4');
+    assert.equal(other?.workspaceOverridesModel, false);
+
+    f.settings.agentCliStageModels = {
+      globalValue: { implementation: { cursor: 'composer-2' } },
+      workspaceValue: { implementation: { cursor: 'auto' } },
+    };
+    f.refresh();
+    assert.equal(
+      f.state().stages.find((s) => s.id === 'implementation' && s.provider === 'cursor')?.workspaceOverridesModel,
+      true,
+    );
+  });
+
 });

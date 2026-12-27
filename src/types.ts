@@ -70,6 +70,9 @@ export interface AgentCliSettingsPanelCli {
   readonly inheritedAllowed: boolean | null;
 }
 
+/** Where an unset stage cell's fallback value comes from. */
+export type AgentCliSettingsPanelFallbackSource = 'user-stage' | 'cli-default' | 'none';
+
 export interface AgentCliSettingsPanelStage {
   readonly provider: AgentCliStageProviderId;
   readonly label: string;
@@ -81,6 +84,18 @@ export interface AgentCliSettingsPanelStage {
   readonly thinkingLevel: string | null;
   readonly inheritedModel: string | null;
   readonly inheritedThinkingLevel: string | null;
+  /** Value that applies when the selected scope has no model for this cell. */
+  readonly fallbackModel: string | null;
+  readonly fallbackModelSource: AgentCliSettingsPanelFallbackSource;
+  /** Value that applies when the selected scope has no thinking level for this cell. */
+  readonly fallbackThinkingLevel: string | null;
+  readonly fallbackThinkingLevelSource: AgentCliSettingsPanelFallbackSource;
+  /** In User scope, a pool-aligned Workspace model wins over the User value. */
+  readonly workspaceOverridesModel: boolean;
+  /** In User scope, a Workspace thinking level wins over the User value. */
+  readonly workspaceOverridesThinkingLevel: boolean;
+  /** The saved model belongs to the other Cursor usage pool and is ignored. */
+  readonly modelIgnoredByCursorPool: boolean;
 }
 
 export interface AgentCliSettingsPanelState {

@@ -27,13 +27,25 @@ import {
   type AgentCliSettingsValue,
 } from './agentCliSettingsEditor';
 import { readUserAgentCliList } from './agentCliUserLists';
-import { mergeAgentCliStagePreferences, readAgentCliStageModels, stageAgentCliModel } from './agentCliModels';
+import {
+  mergeAgentCliStagePreferences,
+  modelMatchesCursorProviderPool,
+  readAgentCliModelCatalog,
+  readAgentCliStageModels,
+  readAgentCliThinkingLevels,
+  resolveAgentCliModel,
+  resolveAgentCliThinkingLevel,
+  stageAgentCliModel,
+  EMPTY_AGENT_CLI_STAGE_MODELS,
+  type AgentCliModelSource,
+} from './agentCliModels';
 import {
   classifyCursorModelPool,
   type CursorUsagePoolId,
 } from './cursorModelPool';
 import {
   isAgentCliSettingsPanelMessage,
+  type AgentCliSettingsPanelFallbackSource,
   type AgentCliSettingsPanelMessage,
   type AgentCliSettingsPanelProvider,
   type AgentCliSettingsPanelState,
@@ -131,6 +143,15 @@ export function createAgentCliSettingsPanelController(deps: AgentCliSettingsPane
     const ownStageLevels = readAgentCliStageModels(stageLevels);
     const lowerStageModels = readAgentCliStageModels(inherited('agentCliStageModels'));
     const lowerStageLevels = readAgentCliStageModels(inherited('agentCliStageThinkingLevels'));
+    // User lists are the only catalog dispatch reads; Workspace copies are ignored.
+    const modelCatalog = readAgentCliModelCatalog(models);
+    const thinkingDefaults = readAgentCliThinkingLevels(levels);
+    const workspaceStageModels = workspaceAvailable
+      ? readAgentCliStageModels(deps.inspect('agentCliStageModels')?.workspaceValue)
+      : EMPTY_AGENT_CLI_STAGE_MODELS;
+    const workspaceStageLevels = workspaceAvailable
+      ? readAgentCliStageModels(deps.inspect('agentCliStageThinkingLevels')?.workspaceValue)
+      : EMPTY_AGENT_CLI_STAGE_MODELS;
     deps.post({
       type: 'settingsState', scope, workspaceAvailable,
       inheritedScope: scope === 'workspace' ? 'User' : 'Extension default',
@@ -186,6 +207,19 @@ export function createAgentCliSettingsPanelController(deps: AgentCliSettingsPane
             ...agentCliSettingsEntries(levels, provider),
             ...agentCliSettingsEntries(levels, executable),
           ];
+          const fallbackModel = fallbackFromModelResolution(
+            resolveAgentCliModel(provider, undefined, modelCatalog, { stage: id, stageModels: lowerStageModels }),
+          );
+          const fallbackThinkingLevel = fallbackFromThinkingResolution(
+            resolveAgentCliThinkingLevel(
+              provider,
+              undefined,
+              thinkingDefaults,
+              { stage: id, stageThinkingLevels: lowerStageLevels },
+            ),
+          );
+          const workspaceModel = stageAgentCliModel(workspaceStageModels, id, provider);
+          const workspaceThinkingLevel = stageAgentCliModel(workspaceStageLevels, id, provider);
           return {
             id, provider,
             label: AGENT_CLI_LABELS[provider],
@@ -194,6 +228,15 @@ export function createAgentCliSettingsPanelController(deps: AgentCliSettingsPane
             model, thinkingLevel,
             inheritedModel: model === null ? stageAgentCliModel(lowerStageModels, id, provider) ?? null : null,
             inheritedThinkingLevel: thinkingLevel === null ? stageAgentCliModel(lowerStageLevels, id, provider) ?? null : null,
+            fallbackModel: fallbackModel.value,
+            fallbackModelSource: fallbackModel.source,
+            fallbackThinkingLevel: fallbackThinkingLevel.value,
+            fallbackThinkingLevelSource: fallbackThinkingLevel.source,
+            workspaceOverridesModel: scope === 'user'
+              && workspaceModel !== undefined
+              && modelMatchesCursorProviderPool(provider, workspaceModel),
+            workspaceOverridesThinkingLevel: scope === 'user' && workspaceThinkingLevel !== undefined,
+            modelIgnoredByCursorPool: model !== null && !modelMatchesCursorProviderPool(provider, model),
             suggestedModels: [...new Set([
               ...filterCursorPoolSuggestions(catalogModels, pool),
               ...stageModelNames,
@@ -340,4 +383,27 @@ function filterCursorPoolSuggestions(
     return [...names];
   }
   return names.filter((name) => classifyCursorModelPool({ model: name }).pool === pool);
+}
+
+/** Map dispatch resolution onto the panel's unset-cell fallback vocabulary. */
+function fallbackSourceFromResolution(source: AgentCliModelSource): AgentCliSettingsPanelFallbackSource {
+  return source === 'stage-rule' ? 'user-stage' : 'cli-default';
+}
+
+function fallbackFromModelResolution(
+  resolved: ReturnType<typeof resolveAgentCliModel>,
+): { readonly value: string | null; readonly source: AgentCliSettingsPanelFallbackSource } {
+  if (resolved === undefined) {
+    return { value: null, source: 'none' };
+  }
+  return { value: resolved.model, source: fallbackSourceFromResolution(resolved.source) };
+}
+
+function fallbackFromThinkingResolution(
+  resolved: ReturnType<typeof resolveAgentCliThinkingLevel>,
+): { readonly value: string | null; readonly source: AgentCliSettingsPanelFallbackSource } {
+  if (resolved === undefined) {
+    return { value: null, source: 'none' };
+  }
+  return { value: resolved.level, source: fallbackSourceFromResolution(resolved.source) };
 }
