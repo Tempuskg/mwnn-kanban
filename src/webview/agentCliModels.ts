@@ -4,6 +4,7 @@ import type {
   AgentCliSettingsPanelCli,
   AgentCliSettingsPanelMessage,
   AgentCliSettingsPanelProvider,
+  AgentCliSettingsPanelStage,
   AgentCliSettingsPanelState,
   AgentCliSettingsScope,
 } from '../types';
@@ -65,24 +66,6 @@ function button(id: string, label: string, action: () => void, fallbacks: readon
     focusFallbacks.set(id, fallbacks);
   }
   return node;
-}
-
-function inputField(id: string, label: string, suggestions: readonly string[], value = ''): {
-  readonly wrapper: HTMLDivElement;
-  readonly input: HTMLInputElement;
-} {
-  const wrapper = element('div');
-  wrapper.className = 'field';
-  const caption = element('label', label);
-  caption.htmlFor = id;
-  const input = element('input');
-  input.id = id;
-  input.type = 'text';
-  input.value = value;
-  input.autocomplete = 'off';
-  wrapper.append(caption, input);
-  wireNamePicker(input, suggestions);
-  return { wrapper, input };
 }
 
 type ProviderId = AgentCliSettingsPanelProvider['id'];
@@ -429,67 +412,6 @@ function nameList(provider: AgentCliSettingsPanelProvider, list: AgentCliPanelLi
   return wrapper;
 }
 
-function cliAccessSection(current: AgentCliSettingsPanelState): HTMLElement {
-  const section = element('section');
-  section.className = 'cli-access';
-  section.append(
-    element('h2', 'CLI access'),
-    element(
-      'p',
-      'Choose which local CLIs may be selected for AI dispatch. Allowing a CLI keeps its current permissions; this setting does not restrict its tools.',
-    ),
-  );
-  section.append(noExtraChargesRow(current));
-  for (const cli of current.clis) {
-    section.append(cliAccessRow(cli, current));
-  }
-  return section;
-}
-
-function noExtraChargesRow(current: AgentCliSettingsPanelState): HTMLElement {
-  const row = element('div');
-  row.className = 'cli-access-row';
-  const checkbox = element('input');
-  checkbox.type = 'checkbox';
-  checkbox.id = 'no-extra-charges';
-  checkbox.checked = current.noExtraChargesAcknowledged;
-  checkbox.addEventListener('change', () => send({ type: 'noExtraChargesEdit', acknowledged: checkbox.checked }));
-  const label = element(
-    'label',
-    'I confirm no enabled CLI can incur extra usage charges (User setting; unchecking stops all AI dispatch)',
-  );
-  label.htmlFor = checkbox.id;
-  row.append(checkbox, label);
-  return row;
-}
-
-function cliAccessRow(cli: AgentCliSettingsPanelCli, current: AgentCliSettingsPanelState): HTMLElement {
-  const row = element('div');
-  row.className = 'cli-access-row';
-  const checkbox = element('input');
-  checkbox.type = 'checkbox';
-  checkbox.id = `allow-${cli.id}`;
-  checkbox.checked = cli.allowed;
-  checkbox.addEventListener('change', () => send({
-    type: 'cliAccessEdit',
-    scope: current.scope,
-    provider: cli.id,
-    allowed: checkbox.checked,
-  }));
-  const label = element('label', `Allow ${cli.label} for AI dispatch`);
-  label.htmlFor = checkbox.id;
-  row.append(checkbox, label);
-  if (cli.inheritedAllowed !== null) {
-    const inherited = element(
-      'span',
-      `Inherited from ${current.inheritedScope}: ${cli.inheritedAllowed ? 'Allowed' : 'Disabled'}`,
-    );
-    inherited.className = 'inherited';
-    row.append(inherited);
-  }
-  return row;
-}
-
 interface Place {
   readonly focus: readonly string[];
   readonly selection: { readonly start: number; readonly end: number; readonly direction: 'forward' | 'backward' | 'none' } | undefined;
@@ -543,70 +465,273 @@ function restorePlace(place: Place): void {
   scroller.scrollLeft = place.scrollLeft;
 }
 
-function stageSection(current: AgentCliSettingsPanelState, drafts: ReadonlyMap<string, StageFieldDraft>): HTMLElement {
-  const stages = element('section');
-  stages.className = 'stages';
-  stages.append(
-    element('h2', 'AI loop stage overrides'),
-    element(
-      'p',
-      'Each stage has independent overrides for each CLI, including Cursor Agent CLI and Cursor Agent CLI Other (same executable, different usage pool). Remove an override to use inherited stage settings, then that CLI’s default. Legacy shared values remain active until edited.',
-    ),
-  );
-  for (const stage of current.stages) {
-    const row = element('section');
-    row.className = 'stage';
-    row.append(element('h3', stage.id.charAt(0).toUpperCase() + stage.id.slice(1) + ' · ' + stage.label));
-    if (!stage.thinkingApplied) {
-      row.append(element('p', 'Thinking level is not applied by this CLI; it runs at its default effort.'));
-    }
-    for (const list of ['models', 'thinkingLevels'] as const) {
-      const models = list === 'models';
-      const own = models ? stage.model : stage.thinkingLevel;
-      const inherited = models ? stage.inheritedModel : stage.inheritedThinkingLevel;
-      const suggestions = models ? stage.suggestedModels : stage.suggestedThinkingLevels;
-      const id = `${stage.id}-${stage.provider}-${list}`;
-      // Keep half-typed or still-saving text; a refused edit keeps what was typed.
-      const shown = stageFieldText(own ?? '', drafts.get(id), current.error !== null);
-      if (shown.pending) {
-        postedStage.set(id, shown.text);
-      } else {
-        postedStage.delete(id);
-      }
-      const field = inputField(id, models ? 'Model override' : 'Thinking override', suggestions, shown.text);
-      field.input.dataset['stageDraft'] = 'true';
-      field.input.dataset['saved'] = own ?? '';
-      const form = element('form');
-      const edit = (action: 'set' | 'remove'): void => {
-        if (rendering) {
-          return;
-        }
-        if (action === 'set') {
-          postedStage.set(id, field.input.value);
-        }
-        send({
-          type: 'settingsStageEdit', scope: current.scope, stage: stage.id, provider: stage.provider, list, action, name: field.input.value,
-        });
-      };
-      wireStageOverrideAutoSave(field.input, form, {
-        // Text still being saved counts as saved, so leaving the field does not post it twice.
-        ownedValue: shown.pending ? shown.text : own,
-        commitSet: () => edit('set'),
-      });
-      form.append(field.wrapper);
-      for (const label of stageOverrideCommandLabels(own !== null)) {
-        form.append(button(`${id}-remove`, label, () => edit('remove'), [id]));
-      }
-      if (own === null) {
-        const note = element('p', inherited !== null ? `Inherited from ${current.inheritedScope}: ${inherited}` : 'Uses provider default');
-        note.className = 'inherited';
-        form.append(note);
-      }
-      row.append(form);
-    }
-    stages.append(row);
+type StageId = AgentCliSettingsPanelStage['id'];
+type StageProviderId = AgentCliSettingsPanelStage['provider'];
+
+/** Columns follow the loop; `AGENT_CLI_HANDOFF_KINDS` keeps its own order. */
+const STAGE_COLUMNS: readonly { readonly id: StageId; readonly title: string }[] = [
+  { id: 'definition', title: 'Definition' },
+  { id: 'triage', title: 'Triage' },
+  { id: 'implementation', title: 'Implementation' },
+  { id: 'verification', title: 'Verification' },
+];
+
+const SHORT_CLI_NAMES: Record<StageProviderId, string> = {
+  copilot: 'Copilot',
+  codex: 'Codex',
+  'claude-code': 'Claude Code',
+  cursor: 'Cursor',
+  'cursor-other': 'Cursor Other',
+};
+
+function scopeName(scope: AgentCliSettingsScope): string {
+  return scope === 'workspace' ? 'Workspace' : 'User';
+}
+
+/** Visible short name; screen readers and the tooltip get the full label. */
+function cliName(provider: StageProviderId, label: string): HTMLElement {
+  const name = element('span');
+  name.className = 'cli-name';
+  name.title = label;
+  const short = element('span', SHORT_CLI_NAMES[provider]);
+  short.setAttribute('aria-hidden', 'true');
+  const full = element('span', label);
+  full.className = 'visually-hidden';
+  name.append(short, full);
+  return name;
+}
+
+/** Where an unset cell's value comes from, as the AI loop resolves it. */
+function fallbackSource(current: AgentCliSettingsPanelState, stage: AgentCliSettingsPanelStage, list: AgentCliPanelList): string {
+  const source = list === 'models' ? stage.fallbackModelSource : stage.fallbackThinkingLevelSource;
+  if (source === 'user-stage') {
+    return `${current.inheritedScope} setting for this stage`;
   }
-  return stages;
+  if (source === 'cli-default') {
+    return `${SHORT_CLI_NAMES[stage.provider]}'s default in Model lists`;
+  }
+  return 'the CLI itself';
+}
+
+function removeButton(id: string, label: string, action: () => void, fallbacks: readonly string[]): HTMLButtonElement {
+  const remove = button(id, '✕', action, fallbacks);
+  remove.className = 'remove-override';
+  remove.title = label;
+  remove.setAttribute('aria-label', label);
+  return remove;
+}
+
+function stageField(
+  current: AgentCliSettingsPanelState,
+  stage: AgentCliSettingsPanelStage,
+  list: AgentCliPanelList,
+  stageTitle: string,
+  drafts: ReadonlyMap<string, StageFieldDraft>,
+): HTMLElement {
+  const models = list === 'models';
+  const noun = listNoun(list);
+  const own = models ? stage.model : stage.thinkingLevel;
+  const id = `${stage.id}-${stage.provider}-${list}`;
+  const where = `${SHORT_CLI_NAMES[stage.provider]} ${stageTitle}`;
+  const edit = (action: 'set' | 'remove', name: string): void => {
+    send({ type: 'settingsStageEdit', scope: current.scope, stage: stage.id, provider: stage.provider, list, action, name });
+  };
+  const wrapper = element('div');
+  wrapper.className = own === null ? 'stage-field' : 'stage-field own';
+  if (!models && !stage.thinkingApplied) {
+    // Cursor has no effort flag; a level saved earlier stays visible so it can be removed.
+    if (own === null) {
+      const none = element('span', 'No thinking level');
+      none.className = 'muted';
+      none.title = 'This CLI has no thinking-level option; it runs at its default effort.';
+      wrapper.append(none);
+      return wrapper;
+    }
+    const saved = element('span', `${own} · not applied`);
+    saved.className = 'not-applied';
+    saved.title = `Saved in ${scopeName(current.scope)}, but this CLI has no thinking-level option.`;
+    wrapper.append(saved, removeButton(`${id}-remove`, `Remove ${noun} ${own} from ${where}`, () => edit('remove', own), []));
+    return wrapper;
+  }
+  const fallback = models ? stage.fallbackModel : stage.fallbackThinkingLevel;
+  // Keep half-typed or still-saving text; a refused edit keeps what was typed.
+  const shown = stageFieldText(own ?? '', drafts.get(id), current.error !== null);
+  if (shown.pending) {
+    postedStage.set(id, shown.text);
+  } else {
+    postedStage.delete(id);
+  }
+  const input = element('input');
+  input.id = id;
+  input.type = 'text';
+  input.value = shown.text;
+  input.autocomplete = 'off';
+  // An unset field shows the value that applies instead, in grey italics.
+  input.placeholder = fallback ?? 'CLI default';
+  input.dataset['stageDraft'] = 'true';
+  input.dataset['saved'] = own ?? '';
+  input.setAttribute('aria-label', `${stageTitle} ${noun} for ${stage.label}`);
+  const notes: string[] = [];
+  if (models && stage.modelIgnoredByCursorPool) {
+    notes.push(`Ignored: not a ${SHORT_CLI_NAMES[stage.provider]} pool model, so ${fallback ?? 'the CLI default'} is used.`);
+  }
+  if (models ? stage.workspaceOverridesModel : stage.workspaceOverridesThinkingLevel) {
+    notes.push('A Workspace value wins over this one.');
+  }
+  const source = own === null
+    ? `Inherited: ${fallback ?? 'CLI default'}, from ${fallbackSource(current, stage, list)}.`
+    : `Saved in ${scopeName(current.scope)}.`;
+  const description = element('span', [source, ...notes].join(' '));
+  description.id = `${id}-source`;
+  description.className = 'visually-hidden';
+  input.setAttribute('aria-describedby', description.id);
+  input.title = description.textContent ?? '';
+  const form = element('form');
+  form.append(input);
+  wireNamePicker(input, models ? stage.suggestedModels : stage.suggestedThinkingLevels);
+  wireStageOverrideAutoSave(input, form, {
+    // Text still being saved counts as saved, so leaving the field does not post it twice.
+    ownedValue: shown.pending ? shown.text : own,
+    commitSet: () => {
+      if (rendering) {
+        return;
+      }
+      postedStage.set(id, input.value);
+      // Emptying a saved field removes its override.
+      edit(input.value.trim() === '' ? 'remove' : 'set', input.value);
+    },
+  });
+  wrapper.append(form, description);
+  for (const label of stageOverrideCommandLabels(own !== null)) {
+    wrapper.append(removeButton(`${id}-remove`, `${label}: ${where} ${noun}`, () => edit('remove', input.value), [id]));
+  }
+  for (const note of notes) {
+    // Screen readers hear the note through the field's description.
+    const line = element('p', note);
+    line.className = 'stage-note';
+    line.setAttribute('aria-hidden', 'true');
+    wrapper.append(line);
+  }
+  return wrapper;
+}
+
+function accessCell(cli: AgentCliSettingsPanelCli | undefined, current: AgentCliSettingsPanelState): HTMLElement {
+  const access = element('div');
+  access.className = 'cli-access';
+  if (!cli) {
+    // Cursor Other is a usage pool of the Cursor executable.
+    access.append(element('span', 'Shares Cursor access'));
+    return access;
+  }
+  const checkbox = element('input');
+  checkbox.type = 'checkbox';
+  checkbox.id = `allow-${cli.id}`;
+  checkbox.checked = cli.allowed;
+  checkbox.setAttribute('aria-label', `Allow ${cli.label} for AI dispatch`);
+  checkbox.addEventListener('change', () => send({
+    type: 'cliAccessEdit',
+    scope: current.scope,
+    provider: cli.id,
+    allowed: checkbox.checked,
+  }));
+  const from = cli.inheritedAllowed === null ? scopeName(current.scope) : current.inheritedScope;
+  access.append(checkbox, element('span', `${cli.allowed ? 'Allowed' : 'Disabled'} · ${from}`));
+  return access;
+}
+
+function scopeSwitch(current: AgentCliSettingsPanelState): HTMLElement {
+  const wrapper = element('div');
+  wrapper.className = 'scope-switch';
+  const caption = element('span', 'Save to');
+  caption.id = 'scope-caption';
+  const group = element('div');
+  group.setAttribute('role', 'group');
+  group.setAttribute('aria-labelledby', caption.id);
+  const scopes: AgentCliSettingsScope[] = current.workspaceAvailable ? ['workspace', 'user'] : ['user'];
+  for (const scope of scopes) {
+    const option = button(`scope-${scope}`, scopeName(scope), () => {
+      if (scope !== current.scope) {
+        send({ type: 'settingsScope', scope });
+      }
+    });
+    option.setAttribute('aria-pressed', scope === current.scope ? 'true' : 'false');
+    group.append(option);
+  }
+  wrapper.append(caption, group);
+  return wrapper;
+}
+
+function noExtraChargesRow(current: AgentCliSettingsPanelState): HTMLElement {
+  const row = element('div');
+  row.className = 'no-extra-charges';
+  const checkbox = element('input');
+  checkbox.type = 'checkbox';
+  checkbox.id = 'no-extra-charges';
+  checkbox.checked = current.noExtraChargesAcknowledged;
+  checkbox.addEventListener('change', () => send({ type: 'noExtraChargesEdit', acknowledged: checkbox.checked }));
+  const label = element('label', 'No enabled CLI can incur extra usage charges');
+  label.htmlFor = checkbox.id;
+  const note = element('span', '· User setting. Unchecking stops all AI dispatch.');
+  note.className = 'muted';
+  row.append(checkbox, label, note);
+  if (!current.noExtraChargesAcknowledged) {
+    const warning = element('p', 'AI dispatch is stopped until this is confirmed.');
+    warning.className = 'warning';
+    warning.setAttribute('role', 'status');
+    row.append(warning);
+  }
+  return row;
+}
+
+/** One row per CLI and one column per stage; each cell holds a model and a thinking level. */
+function stageSection(current: AgentCliSettingsPanelState, drafts: ReadonlyMap<string, StageFieldDraft>): HTMLElement {
+  const section = element('section');
+  section.className = 'stages';
+  const header = element('div');
+  header.className = 'stages-header';
+  header.append(element('h2', 'AI loop stages'), scopeSwitch(current));
+  const intro = element(
+    'p',
+    `The model and thinking level each CLI uses at each stage. Grey values are inherited; a blue bar marks a value saved in ${scopeName(current.scope)}.`,
+  );
+  intro.className = 'muted';
+  section.append(header, intro);
+  const table = element('table');
+  table.className = 'stage-table';
+  const headRow = element('tr');
+  for (const title of ['CLI', ...STAGE_COLUMNS.map((column) => column.title)]) {
+    const th = element('th', title);
+    th.scope = 'col';
+    headRow.append(th);
+  }
+  table.createTHead().append(headRow);
+  const body = table.createTBody();
+  for (const provider of [...new Set(current.stages.map((stage) => stage.provider))]) {
+    const cells = current.stages.filter((stage) => stage.provider === provider);
+    const row = element('tr');
+    const head = element('th');
+    head.scope = 'row';
+    head.append(cliName(provider, cells[0]?.label ?? provider), accessCell(current.clis.find((cli) => cli.id === provider), current));
+    row.append(head);
+    for (const column of STAGE_COLUMNS) {
+      const td = element('td');
+      const stage = cells.find((cell) => cell.id === column.id);
+      if (stage) {
+        // Shown only in the narrow layout, where the column headers are hidden.
+        const title = element('span', column.title);
+        title.className = 'stage-label';
+        td.append(
+          title,
+          stageField(current, stage, 'models', column.title, drafts),
+          stageField(current, stage, 'thinkingLevels', column.title, drafts),
+        );
+      }
+      row.append(td);
+    }
+    body.append(row);
+  }
+  section.append(table, noExtraChargesRow(current));
+  return section;
 }
 
 function render(current: AgentCliSettingsPanelState): void {
@@ -669,23 +794,7 @@ function build(
     error.setAttribute('role', 'alert');
     page.append(error);
   }
-  page.append(element('h1', 'Agent CLI Models'));
-  const scopeRow = element('div');
-  scopeRow.className = 'scope-row';
-  const caption = element('label', 'Scope for CLI access and stage overrides');
-  caption.htmlFor = 'scope';
-  const select = element('select');
-  select.id = 'scope';
-  const scopes: AgentCliSettingsScope[] = current.workspaceAvailable ? ['workspace', 'user'] : ['user'];
-  for (const scope of scopes) {
-    const option = element('option', scope === 'workspace' ? 'Workspace' : 'User');
-    option.value = scope;
-    option.selected = current.scope === scope;
-    select.append(option);
-  }
-  select.addEventListener('change', () => send({ type: 'settingsScope', scope: select.value === 'workspace' ? 'workspace' : 'user' }));
-  scopeRow.append(caption, select, element('span', 'CLI access and stage override edits are saved only to this scope; inherited values are read-only. Models and thinking levels do not use it.'));
-  page.append(scopeRow, cliAccessSection(current), stageSection(current, stageDrafts));
+  page.append(element('h1', 'Agent CLI Models'), stageSection(current, stageDrafts));
   const lists = element('section');
   lists.className = 'user-lists';
   const header = element('div');

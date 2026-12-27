@@ -1,14 +1,53 @@
 body { color: var(--vscode-foreground); background: var(--vscode-editor-background); font-family: var(--vscode-font-family); font-size: var(--vscode-font-size); margin: 0; }
 main { max-width: 1160px; padding: 24px; margin: auto; }
 h1 { font-size: 24px; margin-top: 0; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 h2 { font-size: 18px; margin-top: 0; }
 h3, h4 { font-size: 14px; }
-.scope-row { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-bottom: 24px; }
-.scope-row span, .muted { color: var(--vscode-descriptionForeground); }
-.cli-access { padding: 20px; margin-bottom: 24px; border: 1px solid var(--vscode-panel-border); border-radius: 6px; }
-.cli-access-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding: 8px 0; }
-.cli-access-row input { accent-color: var(--vscode-checkbox-foreground); }
-.cli-access-row .inherited { color: var(--vscode-descriptionForeground); font-style: italic; }
+.muted { color: var(--vscode-descriptionForeground); }
+.stages { margin-bottom: 24px; }
+.stages-header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.stages-header h2 { margin: 0; }
+.stages > p { margin: 4px 0 8px; }
+.scope-switch { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.scope-switch [role="group"] { display: flex; }
+.scope-switch button { padding: 3px 12px; border-color: var(--vscode-panel-border); }
+.scope-switch button[aria-pressed="true"] { color: var(--vscode-button-foreground); background: var(--vscode-button-background); }
+.stage-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.stage-table thead th { font-weight: normal; font-size: 12px; text-align: left; color: var(--vscode-descriptionForeground); padding: 6px; }
+.stage-table thead th:first-child { width: 150px; }
+.stage-table tbody th, .stage-table td { padding: 6px; vertical-align: top; text-align: left; border-top: 1px solid var(--vscode-panel-border); }
+.stage-table tbody th { font-weight: normal; }
+.cli-name { display: block; font-weight: 600; padding-top: 4px; }
+.cli-access { display: flex; align-items: center; gap: 6px; margin-top: 2px; font-size: 12px; color: var(--vscode-descriptionForeground); }
+.cli-access input { margin: 0; accent-color: var(--vscode-checkbox-foreground); }
+.stage-label { display: none; }
+.stage-field { display: flex; flex-wrap: wrap; align-items: center; min-width: 0; min-height: 28px; border-left: 2px solid transparent; }
+.stage-field + .stage-field { margin-top: 4px; }
+.stage-field.own { border-left-color: var(--vscode-settings-modifiedItemIndicator, var(--vscode-focusBorder)); }
+.stage-field form { flex: 1; min-width: 0; margin: 0; }
+.stage-field input { width: 100%; padding: 4px 6px; }
+.stage-field input::placeholder { color: var(--vscode-descriptionForeground); font-style: italic; opacity: 1; }
+.stage-field > .muted, .not-applied { padding: 4px 6px; font-size: 12px; }
+.not-applied { flex: 1; min-width: 0; color: var(--vscode-descriptionForeground); overflow-wrap: anywhere; }
+button.remove-override { color: var(--vscode-icon-foreground, var(--vscode-foreground)); background: transparent; padding: 2px 6px; }
+button.remove-override:hover { background: var(--vscode-toolbar-hoverBackground, transparent); }
+.stage-note { flex-basis: 100%; margin: 2px 6px 0; font-size: 12px; color: var(--vscode-editorWarning-foreground, var(--vscode-descriptionForeground)); }
+.no-extra-charges { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 6px; border-top: 1px solid var(--vscode-panel-border); }
+.no-extra-charges input { margin: 0; accent-color: var(--vscode-checkbox-foreground); }
+.warning { flex-basis: 100%; margin: 0; padding: 6px 8px; color: var(--vscode-editorWarning-foreground, var(--vscode-foreground)); border-left: 3px solid var(--vscode-editorWarning-foreground, var(--vscode-focusBorder)); background: var(--vscode-inputValidation-warningBackground, transparent); }
+@media (max-width: 800px) {
+  .stage-table, .stage-table tbody, .stage-table tr, .stage-table tbody th, .stage-table td { display: block; width: auto; }
+  .stage-table thead { display: none; }
+  .stage-table td { border-top: 0; padding: 2px 6px 2px 18px; display: grid; grid-template-columns: 100px minmax(0, 1fr) minmax(0, 1fr); gap: 6px; align-items: start; }
+  .stage-table td:last-child { padding-bottom: 8px; }
+  .stage-label { display: block; padding-top: 5px; color: var(--vscode-descriptionForeground); }
+  .stage-field + .stage-field { margin-top: 0; }
+}
+@media (max-width: 480px) {
+  .stage-table td { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .stage-label { grid-column: 1 / -1; padding-top: 4px; }
+}
 .user-lists { margin-bottom: 16px; }
 .list-header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 12px; padding-bottom: 8px; border-bottom: 1px solid var(--vscode-panel-border); }
 .list-header h2 { margin: 0; }
@@ -38,16 +77,10 @@ h3, h4 { font-size: 14px; }
   .list-heading { display: none; }
   .list-panel { grid-template-columns: minmax(0, 1fr); padding-left: 6px; margin-right: 0; }
 }
-.stages { padding: 20px; border: 1px solid var(--vscode-panel-border); border-radius: 6px; }
-.stages { margin-bottom: 24px; }
-.stage { padding: 12px 0; border-top: 1px solid var(--vscode-panel-border); }
 ol { padding: 0; list-style: none; }
 li { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }
 .entry-name { flex: 1; overflow-wrap: anywhere; min-width: 120px; }
 .badge { background: var(--vscode-badge-background); color: var(--vscode-badge-foreground); padding: 3px 6px; border-radius: 3px; font-size: 11px; }
-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; margin: 12px 0; }
-.field { display: flex; flex: 1; flex-direction: column; gap: 6px; min-width: 160px; }
-form p { flex-basis: 100%; margin: 4px 0; }
 input, select { box-sizing: border-box; color: var(--vscode-input-foreground); background: var(--vscode-input-background); border: 1px solid var(--vscode-input-border, transparent); padding: 6px 8px; font: inherit; }
 button { cursor: pointer; color: var(--vscode-button-secondaryForeground); background: var(--vscode-button-secondaryBackground); border: 1px solid transparent; padding: 6px 10px; font: inherit; }
 button:hover { background: var(--vscode-button-secondaryHoverBackground, var(--vscode-button-secondaryBackground)); }
