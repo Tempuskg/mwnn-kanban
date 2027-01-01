@@ -1,11 +1,11 @@
 ---
 id: card-my5zv0px-1
 title: Commit the Populate button work and the redesign plan
-column: col-mqwk2njn-3
-position: 1000
+column: col-mqwk2njn-4
+position: -151000
 assignee: { kind: human }
 createdAt: 1798384774245
-updatedAt: 1798385089790
+updatedAt: 1798385670401
 ---
 
 ## Description

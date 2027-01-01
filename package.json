@@ -2,7 +2,7 @@
   "name": "mwnn-kanban",
   "displayName": "MWNN Kanban: Markdown Board for AI Agents",
   "description": "Kanban board in VS Code stored as one Markdown file per card in your repo. Assign cards to Copilot, Codex, Claude Code, or Cursor agents and run an AI board loop. Board and card records are not sent to MWNN.",
-  "version": "1.0.33",
+  "version": "1.0.34",
   "icon": "media/icon.png",
   "publisher": "darrenjmcleod",
   "license": "MIT",
@@ -1095,7 +1095,7 @@
             "type": "string"
           },
           "default": [],
-          "description": "Machine-local roots to scan for Kanban projects.",
+          "description": "Extra machine-local roots to scan for Kanban projects. Open workspace folders are always scanned in addition to these. Set this in User settings of the active profile (or the remote machine's settings in a remote window); workspace settings are ignored.",
           "scope": "machine"
         },
         "mwnn-kanban-pro.scanDepth": {
@@ -1425,7 +1425,7 @@
     "smoke:populate-models": "node ./scripts/smoke-populate-models.cjs"
   },
   "dependencies": {
-    "@tempuskg/mwnn-kanban-pro": "^1.0.12"
+    "@tempuskg/mwnn-kanban-pro": "^1.0.13"
   },
   "devDependencies": {
     "@eslint/js": "^9.24.0",

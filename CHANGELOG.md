@@ -5,6 +5,16 @@ All notable changes to MWNN Kanban are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.0.34] - 2026-12-31
+
+### Fixed
+- Pro: **Rescan Projects** finishes and logs its result right away instead of waiting for the "no allocation target" notification to be answered.
+
+### Changed
+- Pro: the AI usage report lists providers, GitHub Copilot included, by allowance left: the most room first, then providers whose readings have all reset, then providers with no data.
+- Pro: the project discovery log line reports how many configured project roots were applied.
+- The **Project Roots** setting description (`mwnn-kanban-pro.projectRoots`) says where to set it: User settings of the active profile, or the remote machine's settings in a remote window. Workspace settings are ignored.
+
 ## [1.0.33] - 2026-12-27
 
 ### Fixed
